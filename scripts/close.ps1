@@ -5,7 +5,7 @@
 
 $ErrorActionPreference = "Stop"
 
-$SubscriptionId = "bc55f11d-f48a-476c-b9a4-21a1f009de48"
+$SubscriptionId = "756294f4-9775-4517-94cf-a3468570b633"
 $ResourceGroup  = "rg-firstpass"
 $AcrName        = "firstpassacrsd1902"
 $AksName        = "firstpass-aks"

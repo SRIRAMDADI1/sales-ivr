@@ -116,18 +116,18 @@ ACR name must be **globally unique**, 5–50 characters, letters and numbers onl
 DNS label must be **globally unique** in that region (it becomes the public hostname).
 
 ```powershell
-$SubscriptionId = "bc55f11d-f48a-476c-b9a4-21a1f009de48"
+$SubscriptionId = "756294f4-9775-4517-94cf-a3468570b633"
 $Location       = "eastus"
 $ResourceGroup  = "rg-firstpass"
 $AcrName        = "firstpassacrsd1902"     # letters and numbers only
 $AksName        = "firstpass-aks"
-$DnsLabel       = "firstpass-chat-sd1902"  # load balancer hostname label
+$DnsLabel       = "firstpass-chat-756294"  # load balancer hostname label
 
 # Optional live OpenAI (leave empty for passthrough mode).
 # Must be the resource root of the resource that owns config.yaml -> llm.deployment.
 # Verify with: az cognitiveservices account deployment list -n <resource> -g <group> -o table
 $AzureOpenAIKey      = ""   # paste KEY 1 locally; do not commit it
-$AzureOpenAIEndpoint = "https://scd5583-0635-resource.openai.azure.com/"   # e.g. https://your-resource.openai.azure.com/
+$AzureOpenAIEndpoint = "https://firstpass-openai-sd1902.openai.azure.com/"   # e.g. https://your-resource.openai.azure.com/
 ```
 
 ---
@@ -181,13 +181,14 @@ az aks create `
   --name $AksName `
   --resource-group $ResourceGroup `
   --node-count 1 `
-  --node-vm-size Standard_B2s `
+  --node-vm-size Standard_B2als_v2 `
+  --node-osdisk-size 32 `
   --tier free `
   --generate-ssh-keys `
   --attach-acr $AcrName
 ```
 
-If `Standard_B2s` is unavailable in `$Location`, rerun `az aks create` with `--node-vm-size Standard_D2s_v3`.
+`Standard_B2als_v2` needs Basv2 vCPU quota (request 4 under Quotas > Compute if it is 0). Without it, use `Standard_D2als_v6`, which costs about twice as much.
 
 If the ACR name is taken, change `$AcrName` and rerun `az acr create` and `az aks create`.
 
@@ -321,7 +322,7 @@ docker push $Image
 
 kubectl rollout restart deployment/firstpass-quotes
 kubectl rollout status deployment/firstpass-quotes --timeout=180s
-Invoke-RestMethod "http://firstpass-chat-sd1902.eastus.cloudapp.azure.com/api/health"
+Invoke-RestMethod "http://firstpass-chat-756294.eastus.cloudapp.azure.com/api/health"
 ```
 
 To change the OpenAI secret without rebuilding:

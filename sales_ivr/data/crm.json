@@ -7,7 +7,6 @@
       "state": "CA",
       "age_band": "35-44",
       "household_size": 3,
-      "last_four_ssn": "4321",
       "policies": [
         {
           "policy_id": "POL-AUTO001",
@@ -24,7 +23,6 @@
       "state": "TX",
       "age_band": "45-54",
       "household_size": 2,
-      "last_four_ssn": "8765",
       "policies": [
         {
           "policy_id": "POL-HOME001",
@@ -47,7 +45,6 @@
       "state": "NY",
       "age_band": "25-34",
       "household_size": 1,
-      "last_four_ssn": "1111",
       "policies": []
     }
   ]

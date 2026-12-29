@@ -1,0 +1,12 @@
+{
+  "auto_quote_ca.json": {"status": "quote_accepted", "intent": "new_quote", "product_id": "auto-personal", "factors": {"vehicle_year": 2020, "annual_mileage": 12000}},
+  "auto_price_objection_ca.json": {"status": "handoff", "intent": "new_quote", "product_id": "auto-personal", "factors": {"vehicle_year": 2018, "annual_mileage": 20000}},
+  "home_quote_ny.json": {"intent": "new_quote", "product_id": "home-homeowners", "factors": {}},
+  "life_quote_il.json": {"status": "quote_accepted", "intent": "new_quote", "product_id": "life-term", "factors": {"age": 40}},
+  "renters_quote_fl.json": {"intent": "new_quote", "product_id": "renters-standard", "factors": {}},
+  "billing_tx.json": {"status": "handoff", "intent": "billing", "handoff_queue": "billing"},
+  "claims_tx.json": {"status": "handoff", "intent": "claims_inquiry", "handoff_queue": "claims"},
+  "policy_change_ca.json": {"status": "handoff", "intent": "policy_change", "handoff_queue": "service"},
+  "speak_to_agent_tx.json": {"status": "handoff", "intent": "speak_to_agent"},
+  "verification_fail_ca.json": {"status": "handoff", "product_id": null}
+}

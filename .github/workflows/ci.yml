@@ -27,14 +27,43 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: |
-            pyproject.toml
-            requirements.txt
+            requirements-dev.lock
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install --require-hashes -r requirements-dev.lock
+          pip install --no-deps -e .
 
       - name: Run tests
         run: python -m pytest
+
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Install
+        run: |
+          pip install --require-hashes -r requirements-dev.lock
+          pip install --no-deps -e .
+
+      - run: ruff check .
+      - run: mypy
+
+      - name: Check front-end syntax
+        run: for f in sales_ivr/web/static/*.js; do node --check "$f"; done
+
+      - name: Generated files match the generator
+        run: |
+          python tools/generate_coverage_files.py
+          git diff --exit-code -- sales_ivr/catalog/products sales_ivr/compliance/disclosures
 
   package:
     name: Build package
@@ -67,3 +96,8 @@ jobs:
 
       - name: Build image
         run: docker build --tag sales-ivr:ci .
+
+      - name: Start it as the non-root user and check health
+        run: |
+          docker run --detach --name app --publish 8000:8000 sales-ivr:ci
+          curl --fail --silent --show-error --retry 10 --retry-delay 2 --retry-all-errors http://localhost:8000/api/ready

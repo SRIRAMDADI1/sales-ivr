@@ -1,7 +1,7 @@
 # Sales IVR (LLM agents)
 
 Insurance sales IVR platform driven by **real LLM agents** (Azure OpenAI by default),
-with tools for CRM, catalog, pricing, and compliance.
+with pricing, identity checks and compliance decided in code.
 
 ## Quick start
 
@@ -102,7 +102,7 @@ You should see `llm_calls:` with real token counts.
 
 There is **no mock LLM**. If `provider` is not `azure`, the API key/endpoint are missing,
 or the model **deployment does not exist**, `run_session` returns the **input state unchanged**
-(passthrough). The web chat echoes your answers and explains what to fix.
+(passthrough). The web chat asks the customer to try again, and the server log says what to fix.
 
 ```bash
 python -m pytest
@@ -149,12 +149,47 @@ Premiums use illustrative jurisdiction factors. They are not filed rates.
 
 ## Architecture
 
-Each of the 8 LangGraph nodes is an LLM agent that:
+Models classify, choose and explain. Code verifies, prices and approves.
 
-1. Receives session JSON context
-2. Optionally calls tools (`lookup_crm`, `list_products`, `calculate_premium`, `load_compliance`, …)
-3. Returns structured JSON applied to `IVRState`
-4. Records `LLMUsage` (tokens, latency, tool_calls) on the state
+| Step | Decided by |
+|---|---|
+| Intake, business hours | Code |
+| Caller verification (phone and ZIP against the CRM) | Code |
+| Intent | Model, skipped on the web where the chat already knows it |
+| Product, tier and rating facts | Model, then checked against the catalog |
+| Premium | Code (`pricing/engine.py`) |
+| Compliance and disclosures | Code (`compliance/gate.py`), exact wording from the state pack |
+| Objections, handoff summary, customer copy | Model. Copy with a wrong amount or prohibited phrase is replaced |
+
+A web quote normally uses two agents after the chat turn: product selection and customer copy.
+The price is withheld unless compliance passes, and asking for a price is never recorded as
+accepting it (`status: quoted`).
+
+`sales_ivr/telemetry/` holds the usage ledger, Prometheus metrics and JSON logs. Prometheus is
+the system of record; the ledger resets when a container is replaced.
+
+## Tests
+
+```bash
+python -m pytest            # never calls Azure, even with a .env
+python -m pytest --live     # also runs tests that call Azure and cost money
+python run_batch.py --check # scores every fixture against evals.json (calls Azure)
+ruff check . && mypy
+```
+
+After changing dependencies in `pyproject.toml`, regenerate both lock files with the commands
+at the top of `requirements.lock` and `requirements-dev.lock`.
+
+## Settings
+
+| Variable | Purpose |
+|---|---|
+| `REDIS_URL` | Shared chat sessions and limits. Without it they live in one process |
+| `PULSE_ADMIN_PASSWORD` | Turns on the staff panel at `/#pulse`. At least 12 characters |
+| `CLIENT_IP_HEADER` | Header your proxy always overwrites with the visitor address. Enables per-visitor limits |
+| `MAX_CONCURRENT_QUOTES` | Default 8 |
+| `LOG_LEVEL` | Default `INFO` |
+| `HOST`, `PORT` | Local bind address, default `127.0.0.1:8000` |
 
 ## Input / output
 

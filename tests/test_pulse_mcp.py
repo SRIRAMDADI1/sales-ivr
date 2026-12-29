@@ -3,7 +3,7 @@ import json
 
 from sales_ivr.mcp.pulse import pulse_agent, pulse_recent, pulse_summary, server
 from sales_ivr.models.session import LLMUsage
-from sales_ivr.web.pulse_ledger import record_usage
+from sales_ivr.telemetry.ledger import record_usage
 
 
 def test_pulse_tools_are_read_only():

@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from sales_ivr.config import load_config, resolve_path
-from sales_ivr.models import CallSession, IVRState
+from sales_ivr.config import load_config
+from sales_ivr.models import CallSession
 
 
 def test_smoke_import():

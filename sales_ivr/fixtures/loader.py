@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sales_ivr.models import CallSession, CallerUtterance, IVRState
+from sales_ivr.models import CallSession, IVRState
 
 
 def load_session_fixture(path: Path) -> CallSession:

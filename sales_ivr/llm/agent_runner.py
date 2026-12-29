@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Sequence
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from sales_ivr.errors import LLMOutputInvalid, PipelineTimeout
 from sales_ivr.llm.client import (
     ChatMessage,
+    LLMResult,
     get_llm_client,
     parse_json_content,
 )
@@ -26,21 +30,20 @@ def run_structured_agent(
     user_payload: dict[str, Any],
     output_model: type[T],
     state: IVRState,
-    enable_tools: bool = True,
+    tools: Sequence[str] = (),
     use_capable_model: bool = False,
 ) -> T:
     """Run an LLM agent until it returns JSON matching output_model.
 
+    `tools` names the only tools this agent may call. Tools that depend on the caller's
+    state read it from the session, so the model cannot look elsewhere.
     Records all LLMUsage onto state.llm_usage for observability.
     """
 
     client = get_llm_client()
     config = get_config()
-    model = None
-    if use_capable_model and config.llm.deployment_capable:
-        model = config.llm.deployment_capable
+    model = config.llm.deployment_capable if use_capable_model else None
 
-    schema = output_model.model_json_schema()
     messages = [
         ChatMessage(role="system", content=system_prompt),
         ChatMessage(
@@ -49,58 +52,66 @@ def run_structured_agent(
                 "Session context (JSON):\n"
                 f"{json.dumps(user_payload, default=str)}\n\n"
                 "Use tools if needed. When finished, respond with ONLY a JSON object "
-                f"matching this schema:\n{json.dumps(schema)}"
+                f"matching this schema:\n{json.dumps(output_model.model_json_schema())}"
             ),
         ),
     ]
+    usage = LLMUsage(agent_name=agent_name, model=model or config.llm.deployment)
 
-    tools = tool_specs() if enable_tools else None
-    max_rounds = config.runtime.max_agent_tool_rounds
-    aggregated_usage = LLMUsage(agent_name=agent_name, model=model or config.llm.deployment)
-
-    for _ in range(max_rounds + 1):
+    def call(allow_tools: bool) -> LLMResult:
+        if state.deadline is not None and time.monotonic() > state.deadline:
+            raise PipelineTimeout(f"Quote deadline passed before {agent_name}.")
         result = client.chat(
             agent_name=agent_name,
             messages=messages,
-            tools=tools,
+            tools=tool_specs(tools) if tools and allow_tools else None,
             model=model,
         )
         if result.usage:
-            aggregated_usage.prompt_tokens += result.usage.prompt_tokens
-            aggregated_usage.completion_tokens += result.usage.completion_tokens
-            aggregated_usage.total_tokens += result.usage.total_tokens
-            aggregated_usage.latency_ms += result.usage.latency_ms
-            aggregated_usage.tool_calls += result.usage.tool_calls
-            aggregated_usage.model = result.usage.model
-            aggregated_usage.finish_reason = result.usage.finish_reason
+            usage.prompt_tokens += result.usage.prompt_tokens
+            usage.completion_tokens += result.usage.completion_tokens
+            usage.total_tokens += result.usage.total_tokens
+            usage.latency_ms += result.usage.latency_ms
+            usage.tool_calls += result.usage.tool_calls
+            usage.model = result.usage.model
+            usage.finish_reason = result.usage.finish_reason
+        return result
 
-        if result.tool_calls:
+    def parse(result: LLMResult) -> T:
+        try:
+            return output_model.model_validate(parse_json_content(result.content))
+        except ValidationError as exc:
+            raise LLMOutputInvalid(str(exc)) from exc
+
+    try:
+        for _ in range(config.runtime.max_agent_tool_rounds + 1):
+            result = call(allow_tools=True)
+            if not result.tool_calls:
+                break
             messages.append(
-                ChatMessage(
-                    role="assistant",
-                    content=result.content,
-                    tool_calls=result.tool_calls,
-                )
+                ChatMessage(role="assistant", content=result.content, tool_calls=result.tool_calls)
             )
             for tc in result.tool_calls:
                 fn = tc["function"]
-                tool_result = run_tool(fn["name"], fn.get("arguments", "{}"))
                 messages.append(
                     ChatMessage(
                         role="tool",
                         tool_call_id=tc["id"],
                         name=fn["name"],
-                        content=tool_result,
+                        content=run_tool(
+                            fn["name"],
+                            fn.get("arguments", "{}"),
+                            allowed=tools,
+                            state=state.session.caller_profile.state,
+                        ),
                     )
                 )
-            continue
+        else:
+            raise LLMOutputInvalid(f"Agent {agent_name} exceeded tool rounds without final answer")
 
-        # Final answer
         try:
-            data = parse_json_content(result.content)
-            parsed = output_model.model_validate(data)
-        except (json.JSONDecodeError, ValidationError) as exc:
-            # One repair attempt
+            return parse(result)
+        except LLMOutputInvalid as exc:
             messages.append(ChatMessage(role="assistant", content=result.content or ""))
             messages.append(
                 ChatMessage(
@@ -111,17 +122,6 @@ def run_structured_agent(
                     ),
                 )
             )
-            repair = client.chat(agent_name=agent_name, messages=messages, model=model)
-            if repair.usage:
-                aggregated_usage.prompt_tokens += repair.usage.prompt_tokens
-                aggregated_usage.completion_tokens += repair.usage.completion_tokens
-                aggregated_usage.total_tokens += repair.usage.total_tokens
-                aggregated_usage.latency_ms += repair.usage.latency_ms
-            data = parse_json_content(repair.content)
-            parsed = output_model.model_validate(data)
-
-        state.record_usage(aggregated_usage)
-        return parsed
-
-    state.record_usage(aggregated_usage)
-    raise RuntimeError(f"Agent {agent_name} exceeded tool rounds without final answer")
+            return parse(call(allow_tools=False))
+    finally:
+        state.record_usage(usage)

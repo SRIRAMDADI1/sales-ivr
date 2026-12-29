@@ -44,11 +44,20 @@ jobs:
           docker push "$latest"
 
       - name: Roll out to the cluster
+        env:
+          PULSE_ADMIN_PASSWORD: ${{ secrets.PULSE_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.kube"
           echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
+          if [ -n "${PULSE_ADMIN_PASSWORD}" ]; then
+            kubectl create secret generic firstpass-pulse \
+              --from-literal=password="${PULSE_ADMIN_PASSWORD}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          fi
+          kubectl apply -f k8s/redis.yaml
+          kubectl rollout status deployment/firstpass-redis --timeout=120s
           sed "s/REPLACE_ACR/${AZURE_ACR_NAME}/g; s/:latest/:${IMAGE_TAG}/" k8s/deployment.yaml | kubectl apply -f -
           sed "s/REPLACE_DNS_LABEL/${AZURE_DNS_LABEL}/g" k8s/service.yaml | kubectl apply -f -
           kubectl rollout status deployment/firstpass-quotes --timeout=180s
@@ -68,19 +77,14 @@ jobs:
             echo "Secret firstpass-grafana is missing. Set GitHub secret GRAFANA_ADMIN_PASSWORD, or apply secrets/firstpass-grafana.yaml. Skipping Grafana so the quote app still ships."
             exit 0
           fi
-          grafana_dns="firstpass-grafana-${AZURE_DNS_LABEL#firstpass-chat-}"
-          grafana_root="http://${grafana_dns}.${AZURE_LOCATION}.cloudapp.azure.com/"
           kubectl apply -f k8s/metrics-service.yaml
           kubectl apply -f k8s/prometheus.yaml
           kubectl create configmap firstpass-grafana-dashboard \
             --from-file=firstpass.json=k8s/grafana/firstpass.json \
             --dry-run=client -o yaml | kubectl apply -f -
-          sed "s|REPLACE_GRAFANA_DNS|${grafana_dns}|g; s|REPLACE_GRAFANA_ROOT|${grafana_root}|g" k8s/grafana.yaml | kubectl apply -f -
+          kubectl apply -f k8s/grafana.yaml
           kubectl rollout status deployment/firstpass-prometheus --timeout=180s
           kubectl rollout status deployment/firstpass-grafana --timeout=180s
-          curl --fail --silent --show-error --retry 18 --retry-delay 10 --retry-all-errors \
-            "${grafana_root}api/health"
-          echo
 
       - name: Check public health
         run: |

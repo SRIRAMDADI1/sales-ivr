@@ -1,69 +1,60 @@
-"""QuoteGenerationAgent — LLM agent that collects factors and calls pricing tool."""
+"""Quote generation: price the selected product with the rating engine. No model involved."""
 
 from __future__ import annotations
 
-from typing import Any
-
-from pydantic import BaseModel, Field
-
-from sales_ivr.agents.context import session_snapshot
-from sales_ivr.llm import run_structured_agent
+from sales_ivr.catalog.loader import get_product
+from sales_ivr.config import InsuranceProduct
+from sales_ivr.errors import RatingError
 from sales_ivr.models import AgentHandoff, IVRResponse, IVRState, QuoteResult
-from sales_ivr.models.enums import OrchestratorNode, ProductLine
+from sales_ivr.models.enums import OrchestratorNode
+from sales_ivr.pricing.engine import PremiumBreakdown, PricingEngine
+from sales_ivr.runtime import get_catalog
+
+ENGINE = PricingEngine()
 
 
-class QuoteAgentResult(BaseModel):
-    product_id: str
-    product_line: ProductLine
-    tier_id: str
-    quote_amount_monthly: float
-    quote_amount_annual: float
-    coverage_summary: str
-    ivr_script: str
-    collected_factors: dict[str, float] = Field(default_factory=dict)
-    route_to_handoff: bool = False
-    notes: str = ""
+def _cheaper_tier(product: InsuranceProduct, tier_id: str) -> str:
+    """The next tier down in price, for a caller who said the quote was too high."""
+
+    current = next(t.base_premium_monthly for t in product.tiers if t.tier_id == tier_id)
+    lower = [t for t in product.tiers if t.base_premium_monthly < current]
+    if not lower:
+        raise RatingError("There is no cheaper tier to offer")
+    return max(lower, key=lambda t: t.base_premium_monthly).tier_id
 
 
-SYSTEM = """You are QuoteGenerationAgent for an insurance sales IVR.
-1) Use list_products to inspect the selected product, its tiers, and its required_factors.
-2) Read the caller's real-world details out of the utterances and CRM record: a driver age in
-   years, a vehicle model year, annual miles driven, a year built, and so on. Omit anything the
-   caller never told you instead of guessing at it.
-3) Choose the tier that fits what the caller asked for.
-4) Call calculate_premium with product_id, tier_id, the caller's state postal code, and
-   rating_attributes holding those real-world values. Pass measurements, never multipliers:
-   driver_age 40, vehicle_year 2019, annual_mileage 9000. Pricing owns the conversion to
-   multipliers. If premium_basis is "term", the amounts are a one-time premium, not a monthly bill.
-5) If recalculate_quote is true, lower the price by choosing a cheaper tier. Never restate the
-   caller's attributes to make the number come out lower.
-6) Use the returned rating_breakdown to explain what drove the price when it helps the caller.
-7) Write an IVR-friendly spoken script under ~60 seconds, including monthly and annual amounts,
-   and a non-binding disclaimer.
-Report quote_amount_monthly and quote_amount_annual exactly as calculate_premium returned them,
-and put the real-world values you used in collected_factors. Do not invent premiums.
-"""
+def _script(product: InsuranceProduct, breakdown: PremiumBreakdown) -> str:
+    if breakdown.premium_basis == "term":
+        price = f"a one-time premium of ${breakdown.monthly:.2f} for the policy term"
+    else:
+        price = f"${breakdown.monthly:.2f} a month, or ${breakdown.annual:.2f} if you pay yearly"
+    return (
+        f"For {product.name}, {breakdown.tier_name} tier, the estimate is {price}. "
+        f"The coverage limit is {breakdown.coverage_limit}. "
+        "This is a preliminary estimate, not a final offer."
+    )
 
 
 def quote_generation(state: IVRState) -> IVRState:
     session = state.session
-    result = run_structured_agent(
-        agent_name="QuoteGenerationAgent",
-        system_prompt=SYSTEM,
-        user_payload=session_snapshot(state),
-        output_model=QuoteAgentResult,
-        state=state,
-        enable_tools=True,
-        use_capable_model=True,
-    )
-
-    if result.route_to_handoff:
-        state.route_to_handoff = True
-        state.append_audit(
-            OrchestratorNode.QUOTE_GENERATION,
-            "failed",
-            result.notes or "quote failed",
+    revising = state.recalculate_quote
+    state.recalculate_quote = False
+    try:
+        if session.caller_profile.state is None:
+            raise RatingError("The caller's state is unknown")
+        product = get_product(list(get_catalog()), session.selected_product_id or "")
+        if product is None or session.selected_tier_id is None:
+            raise RatingError("No product and tier were selected")
+        tier_id = session.selected_tier_id
+        if revising:
+            tier_id = _cheaper_tier(product, tier_id)
+        breakdown = ENGINE.calculate(
+            product, tier_id, session.rating_attributes, state=session.caller_profile.state
         )
+    except RatingError as exc:
+        # On a failed revision the earlier quote still stands for the human agent.
+        state.route_to_handoff = True
+        state.append_audit(OrchestratorNode.QUOTE_GENERATION, "failed", str(exc))
         state.handoffs.append(
             AgentHandoff(
                 from_node=OrchestratorNode.QUOTE_GENERATION,
@@ -73,20 +64,21 @@ def quote_generation(state: IVRState) -> IVRState:
         )
         return state
 
-    session.selected_product_id = result.product_id
+    session.selected_tier_id = tier_id
     session.quote = QuoteResult(
-        product_id=result.product_id,
-        product_line=result.product_line,
-        quote_amount_monthly=result.quote_amount_monthly,
-        quote_amount_annual=result.quote_amount_annual,
-        coverage_summary=result.coverage_summary,
-        ivr_script=result.ivr_script,
-        collected_factors=result.collected_factors,
+        product_id=product.product_id,
+        product_line=product.product_line,
+        tier_id=tier_id,
+        premium_basis=breakdown.premium_basis,
+        quote_amount_monthly=breakdown.monthly,
+        quote_amount_annual=breakdown.annual,
+        coverage_summary=breakdown.summary,
+        ivr_script=_script(product, breakdown),
+        collected_factors={r.attribute: r.value for r in breakdown.rated},
     )
-    state.recalculate_quote = False
     session.ivr_responses.append(
         IVRResponse(
-            text=result.ivr_script,
+            text=session.quote.ivr_script,
             node=OrchestratorNode.QUOTE_GENERATION,
             prompt_type="quote",
         )
@@ -94,10 +86,8 @@ def quote_generation(state: IVRState) -> IVRState:
     state.append_audit(
         OrchestratorNode.QUOTE_GENERATION,
         "success",
-        result.notes
-        or f"Quote ${result.quote_amount_monthly:.2f}/mo for {result.product_id}",
-        monthly=result.quote_amount_monthly,
-        annual=result.quote_amount_annual,
+        f"Quote ${breakdown.monthly:.2f} for {product.product_id}/{tier_id}",
+        rating=breakdown.as_tool_payload()["rating_breakdown"],
     )
     state.handoffs.append(
         AgentHandoff(

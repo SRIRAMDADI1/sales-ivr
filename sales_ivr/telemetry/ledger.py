@@ -1,12 +1,17 @@
-"""Local Pulse ledger: every AI call on this site, with cost and latency."""
+"""Local Pulse ledger: recent AI calls on this machine, with cost and latency.
+
+This is a per-process diagnostic file. In Kubernetes it starts empty on each deploy;
+Prometheus is the system of record for totals over time.
+"""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,30 +29,29 @@ _PRICES: dict[str, tuple[float, float]] = {
     "gpt-5": (1.25, 10.00),
     "gpt-5-mini": (0.25, 2.00),
     "gpt-5-nano": (0.05, 0.40),
-    "default": (1.00, 3.00),
+    # Global standard rate. Regional Azure deployments can cost more.
+    "gpt-5.4": (2.50, 15.00),
 }
+# Azure names a pinned model like gpt-4o-mini-2024-07-18.
+_DATE_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
 def ledger_path() -> Path:
     raw = os.environ.get("PULSE_LEDGER_PATH")
     if raw:
         return Path(raw)
-    azure_data = Path("/home/data")
+    azure_data = Path("/home/data")  # App Service persistent storage
     if azure_data.is_dir():
         return azure_data / "pulse_usage.jsonl"
     return Path(__file__).resolve().parents[2] / "data" / "pulse_usage.jsonl"
 
 
-def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    key = (model or "default").strip().lower()
-    prices = _PRICES.get("default", (1.0, 3.0))
-    if key in _PRICES:
-        prices = _PRICES[key]
-    else:
-        for known in sorted((name for name in _PRICES if name != "default"), key=len, reverse=True):
-            if known in key:
-                prices = _PRICES[known]
-                break
+def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
+    """Estimated cost, or None when the model is not in the price table."""
+
+    prices = _PRICES.get(_DATE_SUFFIX.sub("", (model or "").strip().lower()))
+    if prices is None:
+        return None
     input_per_1m, output_per_1m = prices
     cost = (prompt_tokens / 1_000_000) * input_per_1m
     cost += (completion_tokens / 1_000_000) * output_per_1m
@@ -59,7 +63,7 @@ def record_usage(usage: LLMUsage) -> None:
 
     event = {
         "id": uuid.uuid4().hex,
-        "at": datetime.now(timezone.utc).isoformat(),
+        "at": datetime.now(UTC).isoformat(),
         "agent_name": usage.agent_name,
         "model": usage.model,
         "prompt_tokens": usage.prompt_tokens,
@@ -77,19 +81,23 @@ def record_usage(usage: LLMUsage) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-    try:
-        from sales_ivr.web.metrics import observe_llm
 
-        observe_llm(usage, float(event["cost_usd"]))
-    except Exception:
-        # Metrics are a second view of the ledger. A scrape problem must not drop the quote.
-        return
+
+_CACHE: dict[str, Any] = {"key": None, "events": []}
 
 
 def _load_events() -> list[dict[str, Any]]:
+    """Parsed ledger rows, re-read only when the file has changed."""
+
     path = ledger_path()
-    if not path.exists():
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
         return []
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    with _LOCK:
+        if _CACHE["key"] == key:
+            return _CACHE["events"]
     events: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as handle:
         for raw in handle:
@@ -102,6 +110,8 @@ def _load_events() -> list[dict[str, Any]]:
                 continue
             if isinstance(item, dict):
                 events.append(item)
+    with _LOCK:
+        _CACHE.update(key=key, events=events)
     return events
 
 
@@ -277,6 +287,8 @@ def summary() -> dict[str, Any]:
         "cost_usd": cost,
         "avg_latency_ms": avg_latency,
         "p95_latency_ms": _percentile(latencies, 0.95),
+        # Calls to models missing from the price table are not in cost_usd.
+        "unpriced_calls": sum(1 for item in events if item.get("cost_usd") is None),
         "agents": agents,
         "models": models,
         "recent": recent,

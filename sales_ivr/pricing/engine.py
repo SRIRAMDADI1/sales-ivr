@@ -16,12 +16,16 @@ from typing import Any
 from sales_ivr.catalog.jurisdictions import ALL_SET, normalize_state
 from sales_ivr.catalog.loader import get_product
 from sales_ivr.config import InsuranceProduct
+from sales_ivr.errors import RatingError
 from sales_ivr.pricing.relativities import relativity_for
 
 # Backstop on the product of all multipliers, so no combination of attributes can
 # produce a premium that is absurd on its face.
 MIN_COMBINED_MULTIPLIER = 0.5
 MAX_COMBINED_MULTIPLIER = 3.0
+
+# Attributes holding the applicant's own age, checked against the product's min_age.
+_APPLICANT_AGE = ("age", "driver_age", "pilot_age")
 
 
 @dataclass(frozen=True)
@@ -427,7 +431,11 @@ class PricingEngine:
         rating_attributes: dict[str, Any] | None = None,
         state: str | None = None,
     ) -> PremiumBreakdown:
-        tier = next((t for t in product.tiers if t.tier_id == tier_id), product.tiers[0])
+        """Price one tier. Raises RatingError when the applicant or tier is not eligible."""
+
+        tier = next((t for t in product.tiers if t.tier_id == tier_id), None)
+        if tier is None:
+            raise RatingError(f"Unknown tier '{tier_id}' for {product.product_id}")
 
         rated: list[RatedAttribute] = []
         skipped: list[SkippedAttribute] = []
@@ -452,8 +460,14 @@ class PricingEngine:
                 )
             else:
                 state_code = candidate
+                if state_code not in product.eligible_states:
+                    raise RatingError(f"{product.product_id} is not offered in {state_code}")
                 multiplier, label = relativity_for(product.product_line.value, state_code)
                 rated.append(RatedAttribute("state", state_code, multiplier, label))
+
+        for entry in rated:
+            if entry.attribute in _APPLICANT_AGE and float(entry.value) < product.min_age:
+                raise RatingError(f"{product.product_id} requires age {product.min_age} or older")
 
         combined = 1.0
         for entry in rated:
@@ -503,7 +517,7 @@ class PricingEngine:
     ) -> PremiumBreakdown:
         product = get_product(products, product_id)
         if product is None:
-            raise ValueError(f"Unknown product_id: {product_id}")
+            raise RatingError(f"Unknown product_id: {product_id}")
         return self.calculate(product, tier_id, rating_attributes, state=state)
 
 

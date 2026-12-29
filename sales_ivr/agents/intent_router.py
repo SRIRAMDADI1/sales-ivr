@@ -16,7 +16,6 @@ class IntentResult(BaseModel):
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     product_line_hint: ProductLine | None = None
     route_to_handoff: bool = False
-    next_node: str = "product_recommendation"
     ivr_message: str = ""
     notes: str = ""
 
@@ -24,27 +23,41 @@ class IntentResult(BaseModel):
 SYSTEM = f"""You are IntentRouterAgent for an insurance sales IVR.
 Classify intent as one of: new_quote, policy_change, claims_inquiry, billing, speak_to_agent, unknown.
 If dtmf_digits is "0", prefer speak_to_agent.
-If verification_failed is true, set route_to_handoff=true and next_node=handoff.
+If verification_failed is true, set route_to_handoff=true.
 Route speak_to_agent, claims_inquiry, billing, policy_change to handoff.
 A caller who asks for a human, person, agent, representative, or operator is speak_to_agent.
 Route new_quote to product_recommendation.
 When the caller names a coverage, set product_line_hint to the closest line.
 Lines: {", ".join(line.value for line in ProductLine)}.
 Leave product_line_hint null when the caller does not name a coverage.
-Return JSON only. Tools optional.
+Return JSON only.
 """
+
+
+# These always go to a person, whatever else the model returned.
+_HUMAN_INTENTS = {
+    Intent.SPEAK_TO_AGENT,
+    Intent.CLAIMS_INQUIRY,
+    Intent.BILLING,
+    Intent.POLICY_CHANGE,
+}
 
 
 def intent_router(state: IVRState) -> IVRState:
     session = state.session
-    result = run_structured_agent(
-        agent_name="IntentRouterAgent",
-        system_prompt=SYSTEM,
-        user_payload=session_snapshot(state),
-        output_model=IntentResult,
-        state=state,
-        enable_tools=False,
-    )
+    if session.quote_only:
+        # The conversation agent already established that this is a quote request.
+        result = IntentResult(intent=Intent.NEW_QUOTE, confidence=1.0)
+    elif state.verification_failed or _caller_asked_for_human(session):
+        result = IntentResult(intent=session.intent, route_to_handoff=True)
+    else:
+        result = run_structured_agent(
+            agent_name="IntentRouterAgent",
+            system_prompt=SYSTEM,
+            user_payload=session_snapshot(state),
+            output_model=IntentResult,
+            state=state,
+        )
 
     session.intent = result.intent
     session.intent_confidence = result.confidence
@@ -55,7 +68,12 @@ def intent_router(state: IVRState) -> IVRState:
         session.intent = Intent.SPEAK_TO_AGENT
         session.intent_confidence = max(session.intent_confidence, 0.95)
 
-    if state.verification_failed or result.route_to_handoff or asked_for_human:
+    if (
+        state.verification_failed
+        or result.route_to_handoff
+        or asked_for_human
+        or session.intent in _HUMAN_INTENTS
+    ):
         state.route_to_handoff = True
         to_node = OrchestratorNode.HANDOFF
         reason = "human_agent_requested" if asked_for_human else "fast_path_handoff"

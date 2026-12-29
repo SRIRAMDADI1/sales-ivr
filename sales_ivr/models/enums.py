@@ -63,6 +63,7 @@ class ProductLine(StrEnum):
 
 class SessionStatus(StrEnum):
     IN_PROGRESS = "in_progress"
+    QUOTED = "quoted"
     QUOTE_ACCEPTED = "quote_accepted"
     HANDOFF = "handoff"
     ABANDONED = "abandoned"

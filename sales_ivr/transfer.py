@@ -1,8 +1,7 @@
-"""Hold and dial a human agent when the caller asks for a person."""
+"""Recognize a request for a person and describe the call the visitor can start."""
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 from urllib.parse import quote
@@ -10,21 +9,23 @@ from urllib.parse import quote
 # Live agent line. National form is what we say and show; E.164 is what we dial.
 DEFAULT_HUMAN_AGENT_PHONE = "610-812-6519"
 
-HOLD_MESSAGE = "Please hold while I connect you to an agent."
+HOLD_MESSAGE = "Please hold for an agent. Tap the call button to start the call."
 
+# Only phrases about contacting somebody. Words such as "person" or "agent" also describe
+# who a policy is for ("life insurance for one person"), so they never count on their own.
+# Anything less direct is left to the conversation agent's request_human field.
+_ADJ = r"(?:(?:real|live|human|actual|licensed|insurance|sales|service|different)\s+)"
+_ARTICLE = r"(?:(?:a|an|the|your|some|any|another)\s+)"
+_PERSON = r"(?:human(?:\s+being)?|person|someone|somebody|agent|representative|rep|operator|customer service)"
+_WHO = rf"{_ARTICLE}?{_ADJ}{{0,2}}{_PERSON}\b"
 _HUMAN_REQUEST = re.compile(
-    r"("
-    r"\b(?:talk|speak|speaking|connect|transfer|route|reach|get|need|want|rather)\b"
-    r"(?:\W+\w+){0,6}\W+\b(?:human|person|someone|somebody|agent|representative|operator)\b"
-    r"|"
-    r"\b(?:real|live|human|actual)\s+(?:person|human|agent|representative)\b"
-    r"|"
-    r"\b(?:customer service|live agent|human agent|real person)\b"
-    r"|"
-    r"\boperator\b"
-    r"|"
-    r"^\s*0\s*$"
-    r")",
+    rf"\b(?:talk|speak|speaking|chat)\s+(?:to|with)\s+{_WHO}"
+    rf"|\b(?:connect|transfer|route|put)\s+(?:me\s+)?(?:through\s+)?(?:to|with)\s+{_WHO}"
+    rf"|\b(?:get|give)\s+me\s+{_WHO}(?=\s*(?:please|now|$|[.!?,]))"
+    rf"|\b(?:need|want|reach)\s+{_ARTICLE}?{_ADJ}{{0,2}}(?:human|agent|representative|operator)"
+    r"(?=\s*(?:please|now|$|[.!?,]))"
+    r"|^\s*(?:(?:live|human|real)\s+)?(?:operator|agent|representative|human|person)(?:\s+please)?\W*$"
+    r"|^\s*0\s*$",
     re.IGNORECASE,
 )
 
@@ -108,67 +109,3 @@ def human_transfer_payload() -> dict[str, Any]:
         "tel_url": f"tel:{e164}",
         "web_call_url": f"https://teams.microsoft.com/l/call/0/0?users=4:{quote(e164)}",
     }
-
-
-def _teams_installed() -> bool:
-    local = os.environ.get("LOCALAPPDATA", "")
-    if not local:
-        return False
-    return os.path.exists(os.path.join(local, "Microsoft", "WindowsApps", "ms-teams.exe"))
-
-
-def dial_target() -> str:
-    """Teams can place the call. tel: on this PC opens Skype for Business, which is not signed in."""
-
-    number = human_transfer_payload()["destination_e164"]
-    if _teams_installed():
-        return f"msteams:https://teams.microsoft.com/l/call/0/0?users=4:{number}"
-    return f"tel:{number}"
-
-
-def _bring_call_window_forward() -> None:
-    """The phone app was opening behind the browser, so the click looked dead."""
-
-    if os.name != "nt":
-        return
-    import ctypes
-    import time
-
-    user32 = ctypes.windll.user32
-    matches: list[int] = []
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def _enum(hwnd, _lparam):  # type: ignore[no-untyped-def]
-        length = user32.GetWindowTextLengthW(hwnd)
-        if not length:
-            return True
-        buffer = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buffer, length + 1)
-        title = buffer.value.lower()
-        if any(part in title for part in ("teams", "skype", "pick an app")):
-            matches.append(int(hwnd))
-        return True
-
-    time.sleep(0.8)
-    user32.EnumWindows(_enum, 0)
-    if not matches:
-        return
-    hwnd = matches[-1]
-    user32.ShowWindow(hwnd, 9)
-    user32.keybd_event(0x12, 0, 0, 0)
-    user32.SetForegroundWindow(hwnd)
-    user32.keybd_event(0x12, 0, 2, 0)
-
-
-def launch_human_call() -> str:
-    """Open the computer's phone app and dial the human agent line."""
-
-    target = dial_target()
-    if os.name != "nt" or not hasattr(os, "startfile"):
-        raise OSError("This computer has no phone app the IVR can open.")
-    os.startfile(target)  # noqa: S606 - registered call handler, not a shell command
-    try:
-        _bring_call_window_forward()
-    except Exception:
-        pass
-    return target

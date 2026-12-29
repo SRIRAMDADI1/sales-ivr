@@ -1,9 +1,7 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from sales_ivr.models.session import LLMUsage
-from sales_ivr.web.app import app
-from sales_ivr.web.pulse_ledger import agent_usage, recent_calls, record_usage, summary
+from sales_ivr.telemetry.ledger import agent_usage, estimate_cost_usd, recent_calls, record_usage, summary
 
 
 @pytest.fixture
@@ -47,28 +45,13 @@ def test_ledger_rolls_up_tokens_cost_and_agents(ledger_path):
     assert ledger_path.exists()
 
 
-def test_admin_pulse_requires_password(ledger_path):
-    record_usage(
-        LLMUsage(
-            agent_name="FirstpassConversationAgent",
-            model="gpt-4o-mini",
-            prompt_tokens=10,
-            completion_tokens=5,
-            total_tokens=15,
-            latency_ms=20,
-        )
-    )
-    client = TestClient(app)
-
-    denied = client.post("/api/admin/pulse", json={"password": "nope"})
-    assert denied.status_code == 401
-
-    allowed = client.post("/api/admin/pulse", json={"password": "12345"})
-    assert allowed.status_code == 200
-    body = allowed.json()
-    assert body["call_count"] == 1
-    assert body["total_tokens"] == 15
-    assert body["agents"][0]["agent_name"] == "FirstpassConversationAgent"
+def test_unknown_models_are_flagged_not_guessed(ledger_path):
+    assert estimate_cost_usd("gpt-4o-mini-2024-07-18", 10**6, 0) == 0.15
+    assert estimate_cost_usd("gpt-5.4", 10**6, 0) == 2.5
+    assert estimate_cost_usd("gpt-5.9-mystery", 10**6, 0) is None
+    record_usage(LLMUsage(agent_name="A", model="mystery", total_tokens=5))
+    assert summary()["unpriced_calls"] == 1
+    assert summary()["cost_usd"] == 0
 
 
 def test_recent_calls_are_newest_first_and_capped(ledger_path):

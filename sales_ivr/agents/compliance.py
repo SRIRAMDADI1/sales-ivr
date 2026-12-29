@@ -1,61 +1,36 @@
-"""ComplianceDisclosureAgent — LLM agent with compliance tool."""
+"""Compliance: apply the state pack in code and withhold the quote when it fails."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
-
-from sales_ivr.agents.context import session_snapshot
-from sales_ivr.llm import run_structured_agent
-from sales_ivr.models import AgentHandoff, ComplianceResult, IVRResponse, IVRState
-from sales_ivr.models.enums import OrchestratorNode
-
-
-class ComplianceAgentResult(BaseModel):
-    disclosures_read: list[str] = Field(default_factory=list)
-    compliance_passed: bool = False
-    violations: list[str] = Field(default_factory=list)
-    spoken_disclosure: str = ""
-    route_to_handoff: bool = False
-    notes: str = ""
-
-
-SYSTEM = """You are ComplianceDisclosureAgent for an insurance sales IVR.
-Use load_compliance for the caller's state.
-Honor market_notes. If a note says a product is not offered in that state, set compliance_passed=false.
-Deliver required disclosures and check the quote ivr_script for prohibited phrases.
-If violations exist or disclosures cannot be loaded, set compliance_passed=false and route_to_handoff=true.
-Return the disclosure texts and a spoken_disclosure combining them for the caller.
-"""
+from sales_ivr.compliance.gate import evaluate
+from sales_ivr.models import AgentHandoff, IVRResponse, IVRState
+from sales_ivr.models.enums import OrchestratorNode, SessionStatus
+from sales_ivr.runtime import get_compliance_dir
 
 
 def compliance(state: IVRState) -> IVRState:
     session = state.session
-    result = run_structured_agent(
-        agent_name="ComplianceDisclosureAgent",
-        system_prompt=SYSTEM,
-        user_payload=session_snapshot(state),
-        output_model=ComplianceAgentResult,
-        state=state,
-        enable_tools=True,
-    )
+    quote = session.quote
+    texts = [quote.ivr_script, quote.coverage_summary] if quote else []
+    result = evaluate(get_compliance_dir(), session.caller_profile.state, texts)
+    if quote is None:
+        result.compliance_passed = False
+        result.violations.append("There is no quote to approve.")
+    session.compliance = result
 
-    session.compliance = ComplianceResult(
-        disclosures_read=result.disclosures_read,
-        compliance_passed=result.compliance_passed,
-        violations=result.violations,
-    )
-    if result.route_to_handoff or not result.compliance_passed:
-        state.route_to_handoff = True
-
-    if result.spoken_disclosure:
+    if result.compliance_passed:
         session.ivr_responses.append(
             IVRResponse(
-                text=result.spoken_disclosure,
+                text=" ".join(d.text for d in result.disclosures),
                 node=OrchestratorNode.COMPLIANCE,
                 prompt_type="disclosure",
             )
         )
-    if state.route_to_handoff:
+        if session.quote_only:
+            session.status = SessionStatus.QUOTED
+        to_node = OrchestratorNode.OBJECTION_HANDLING
+    else:
+        state.route_to_handoff = True
         session.ivr_responses.append(
             IVRResponse(
                 text="I need to transfer you to a licensed agent to complete this quote.",
@@ -63,16 +38,12 @@ def compliance(state: IVRState) -> IVRState:
                 prompt_type="handoff",
             )
         )
+        to_node = OrchestratorNode.HANDOFF
 
-    to_node = (
-        OrchestratorNode.HANDOFF
-        if state.route_to_handoff
-        else OrchestratorNode.OBJECTION_HANDLING
-    )
     state.append_audit(
         OrchestratorNode.COMPLIANCE,
         "success" if result.compliance_passed else "failed",
-        result.notes or f"compliance_passed={result.compliance_passed}",
+        f"compliance_passed={result.compliance_passed}",
         violations=result.violations,
     )
     state.handoffs.append(

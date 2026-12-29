@@ -14,7 +14,7 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from sales_ivr.web.pulse_ledger import agent_usage, recent_calls, summary
+from sales_ivr.telemetry.ledger import agent_usage, recent_calls, summary
 
 # Same file config.py loads, so PULSE_LEDGER_PATH in .env applies here too.
 _ENV_PATH = Path(__file__).resolve().parents[2] / ".env"

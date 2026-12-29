@@ -18,6 +18,8 @@ dependencies = [
     "uvicorn[standard]>=0.30.0",
     "python-dotenv>=1.0.0",
     "prometheus-client>=0.20.0",
+    "redis>=5.0",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +28,10 @@ dev = [
     "pytest-asyncio>=0.24",
     "httpx>=0.27.0",
     "mcp>=2.3.0",
+    "fakeredis[lua]>=2.23",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML",
 ]
 mcp = [
     "mcp>=2.3.0",
@@ -42,3 +48,21 @@ packages = ["sales_ivr"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["live: calls the real Azure deployment and costs money. Run with --live."]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["sales_ivr/catalog/jurisdictions.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/*" = ["E402"]
+"app.py" = ["E402"]
+
+[tool.mypy]
+packages = ["sales_ivr"]
+ignore_missing_imports = true
+check_untyped_defs = true

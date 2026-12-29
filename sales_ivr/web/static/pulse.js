@@ -9,15 +9,9 @@ const pulseStats = document.getElementById("pulseStats");
 const pulseAgents = document.getElementById("pulseAgents");
 const pulseRecent = document.getElementById("pulseRecent");
 
-const PASSWORD_KEY = "pulse-admin-password";
+// Kept in memory only, so it is gone when the page closes.
+let adminPassword = null;
 let pulseTimer = null;
-
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
 
 function money(amount) {
   const value = Number(amount) || 0;
@@ -28,9 +22,8 @@ function money(amount) {
 
 function openPulse() {
   pulsePanel.hidden = false;
-  const saved = sessionStorage.getItem(PASSWORD_KEY);
-  if (saved) {
-    loadPulse(saved);
+  if (adminPassword) {
+    loadPulse(adminPassword);
     return;
   }
   pulseBody.hidden = true;
@@ -53,24 +46,25 @@ async function loadPulse(password) {
     body: JSON.stringify({ password }),
   });
   if (response.status === 401) {
-    sessionStorage.removeItem(PASSWORD_KEY);
+    adminPassword = null;
     pulseBody.hidden = true;
     pulseGate.hidden = false;
     pulseError.hidden = false;
     return;
   }
   if (!response.ok) {
-    throw new Error("Pulse could not load");
+    throw new Error(
+      response.status === 404 ? "Pulse is not enabled on this server." : "Pulse could not load."
+    );
   }
-  sessionStorage.setItem(PASSWORD_KEY, password);
+  adminPassword = password;
   pulseError.hidden = true;
   pulseGate.hidden = true;
   pulseBody.hidden = false;
   renderPulse(await response.json());
   if (!pulseTimer) {
     pulseTimer = setInterval(() => {
-      const current = sessionStorage.getItem(PASSWORD_KEY);
-      if (current && !pulsePanel.hidden) loadPulse(current).catch(() => {});
+      if (adminPassword && !pulsePanel.hidden) loadPulse(adminPassword).catch(() => {});
     }, 8000);
   }
 }
@@ -78,7 +72,7 @@ async function loadPulse(password) {
 function renderPulse(data) {
   const cards = [
     ["Calls", data.call_count],
-    ["Cost", money(data.cost_usd)],
+    ["Cost", money(data.cost_usd) + (data.unpriced_calls ? ` + ${data.unpriced_calls} unpriced` : "")],
     ["Tokens", data.total_tokens],
     ["Prompt / completion", `${data.prompt_tokens} / ${data.completion_tokens}`],
     ["Avg latency", `${data.avg_latency_ms} ms`],
@@ -129,6 +123,13 @@ function renderPulse(data) {
     </tbody>
   </table>`;
 }
+
+// Staff open the panel at /#pulse. Visitors never see the button.
+function showPulseButton() {
+  pulseFab.hidden = window.location.hash !== "#pulse";
+}
+window.addEventListener("hashchange", showPulseButton);
+showPulseButton();
 
 pulseFab.addEventListener("click", () => {
   if (pulsePanel.hidden) openPulse();

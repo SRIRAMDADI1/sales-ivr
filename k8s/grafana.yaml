@@ -79,7 +79,7 @@ spec:
             - name: GF_ANALYTICS_CHECK_FOR_UPDATES
               value: "false"
             - name: GF_SERVER_ROOT_URL
-              value: REPLACE_GRAFANA_ROOT
+              value: http://localhost:3000/
           readinessProbe:
             httpGet:
               path: /api/health
@@ -126,11 +126,10 @@ metadata:
   name: firstpass-grafana
   labels:
     app: firstpass-grafana
-  annotations:
-    service.beta.kubernetes.io/azure-dns-label-name: REPLACE_GRAFANA_DNS
-    service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path: /api/health
 spec:
-  type: LoadBalancer
+  # Not public: the login would travel over plain HTTP. Open it with
+  # kubectl port-forward svc/firstpass-grafana 3000:80
+  type: ClusterIP
   selector:
     app: firstpass-grafana
   ports:

@@ -2,8 +2,9 @@ import pytest
 from prometheus_client import generate_latest
 
 from sales_ivr.models.session import LLMUsage
-from sales_ivr.web.metrics import REGISTRY, start_metrics_server
-from sales_ivr.web.pulse_ledger import estimate_cost_usd, record_usage
+from sales_ivr.telemetry import record_llm_call
+from sales_ivr.telemetry.ledger import estimate_cost_usd
+from sales_ivr.telemetry.metrics import REGISTRY, start_metrics_server
 
 
 def test_record_usage_exports_prometheus_series(tmp_path, monkeypatch):
@@ -18,7 +19,7 @@ def test_record_usage_exports_prometheus_series(tmp_path, monkeypatch):
         latency_ms=450,
         tool_calls=2,
     )
-    record_usage(usage)
+    record_llm_call(usage)
 
     labels = {"agent": "MetricsProbeAgent", "model": "gpt-4o-mini"}
     calls = REGISTRY.get_sample_value("llm_calls_total", labels)
@@ -42,3 +43,12 @@ def test_record_usage_exports_prometheus_series(tmp_path, monkeypatch):
 def test_metrics_port_zero_does_not_bind():
     start_metrics_server()
     start_metrics_server()
+
+
+def test_metrics_still_update_when_the_ledger_cannot_be_written(tmp_path, monkeypatch):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    monkeypatch.setenv("PULSE_LEDGER_PATH", str(blocker / "ledger.jsonl"))
+    record_llm_call(LLMUsage(agent_name="NoLedger", model="gpt-4o-mini"))
+    labels = {"agent": "NoLedger", "model": "gpt-4o-mini"}
+    assert REGISTRY.get_sample_value("llm_calls_total", labels) == 1

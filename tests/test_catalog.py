@@ -2,7 +2,7 @@ from pathlib import Path
 
 from sales_ivr.catalog.loader import filter_by_state, load_catalog
 from sales_ivr.compliance.loader import list_available_states, load_state_compliance
-from sales_ivr.config import InsuranceProduct, resolve_path
+from sales_ivr.config import InsuranceProduct
 from sales_ivr.pricing.engine import PricingEngine, load_objection_corpus
 
 

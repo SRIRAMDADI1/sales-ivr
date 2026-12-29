@@ -84,6 +84,15 @@ kubectl create secret generic firstpass-openai `
   --from-literal=AZURE_OPENAI_ENDPOINT="$env:AZURE_OPENAI_ENDPOINT" `
   --dry-run=client -o yaml | kubectl apply -f -
 
+if (-not [string]::IsNullOrWhiteSpace($env:PULSE_ADMIN_PASSWORD)) {
+  kubectl create secret generic firstpass-pulse `
+    --from-literal=password="$env:PULSE_ADMIN_PASSWORD" `
+    --dry-run=client -o yaml | kubectl apply -f -
+}
+
+kubectl apply -f (Join-Path $RepoRoot "k8s\redis.yaml")
+kubectl rollout status deployment/firstpass-redis --timeout=120s
+
 (Get-Content (Join-Path $RepoRoot "k8s\deployment.yaml") -Raw) -replace "REPLACE_ACR", $AcrName |
   kubectl apply -f -
 (Get-Content (Join-Path $RepoRoot "k8s\service.yaml") -Raw) -replace "REPLACE_DNS_LABEL", $DnsLabel |

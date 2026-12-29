@@ -24,10 +24,13 @@ class CarrierConfig(BaseModel):
 
 class RuntimeConfig(BaseModel):
     max_objection_loops: int = 2
-    max_verification_attempts: int = 2
+    # Local time at the agent desk. Used to tell callers when nobody is on shift.
+    timezone: str = "America/New_York"
     after_hours_start: str = "18:00"
     after_hours_end: str = "08:00"
     max_agent_tool_rounds: int = 4
+    # A quote stops starting new model calls after this long.
+    pipeline_timeout_seconds: float = 90.0
     # Dialed when a caller asks for a human during the IVR.
     human_agent_phone: str = "610-812-6519"
 
@@ -48,6 +51,8 @@ class LLMConfig(BaseModel):
     deployment_capable: str | None = None
     temperature: float = 0.2
     max_tokens: int = 1200
+    request_timeout_seconds: float = 30.0
+    max_retries: int = 1
 
 
 class PathsConfig(BaseModel):

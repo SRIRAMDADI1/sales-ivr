@@ -32,7 +32,20 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 
+_config_path: Path | None = None
+
+
+def set_config_path(path: Path) -> None:
+    """Make every component use this config file instead of discovering one."""
+
+    global _config_path
+    _config_path = path
+    clear_resource_cache()
+
+
 def _discover_config_path() -> Path:
+    if _config_path is not None:
+        return _config_path
     env = os.environ.get("SALES_IVR_CONFIG_PATH")
     if env:
         return Path(env)

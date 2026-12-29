@@ -891,10 +891,6 @@ LEGACY = {
     "CA": {
         "disclosures": [
             (
-                "ca-rate-notice",
-                "Premiums are based on approved rates filed with the California Department of Insurance.",
-            ),
-            (
                 "ca-non-binding",
                 "This quote is an estimate and is not a binding offer of insurance.",
             ),

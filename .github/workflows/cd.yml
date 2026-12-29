@@ -23,7 +23,7 @@ jobs:
       AZURE_RESOURCE_GROUP: rg-firstpass
       AZURE_AKS_NAME: firstpass-aks
       AZURE_ACR_NAME: firstpassacrsd1902
-      AZURE_DNS_LABEL: firstpass-chat-sd1902
+      AZURE_DNS_LABEL: firstpass-chat-756294
       AZURE_LOCATION: eastus
       IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:

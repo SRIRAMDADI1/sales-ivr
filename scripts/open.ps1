@@ -2,17 +2,17 @@
 # Recreates the Basic registry, builds and pushes the image, creates the free-tier
 # AKS cluster, restores the OpenAI secret from .env, and applies the manifests.
 # Cluster create is usually 5-10 minutes. Run this before the site needs to be up.
-# Standard_B2s and Standard_D2s_v3 are not allowed in this subscription in eastus.
+# Standard_B2s is not offered to this subscription; Standard_B2als_v2 (Basv2 quota: 4 vCPUs in eastus) is.
 
 $ErrorActionPreference = "Stop"
 
-$SubscriptionId = "bc55f11d-f48a-476c-b9a4-21a1f009de48"
+$SubscriptionId = "756294f4-9775-4517-94cf-a3468570b633"
 $Location       = "eastus"
 $ResourceGroup  = "rg-firstpass"
 $AcrName        = "firstpassacrsd1902"
 $AksName        = "firstpass-aks"
-$DnsLabel       = "firstpass-chat-sd1902"
-$NodeVmSize     = "Standard_D2s_v4"
+$DnsLabel       = "firstpass-chat-756294"
+$NodeVmSize     = "Standard_B2als_v2"
 $RepoRoot       = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 function Import-DotEnv {
@@ -71,6 +71,7 @@ if (-not $aks) {
     --resource-group $ResourceGroup `
     --node-count 1 `
     --node-vm-size $NodeVmSize `
+    --node-osdisk-size 32 `
     --tier free `
     --generate-ssh-keys `
     --attach-acr $AcrName

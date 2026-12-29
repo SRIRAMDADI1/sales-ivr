@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from sales_ivr.web import chat_service
 from sales_ivr.web.chat_service import (
     ConversationTurn,
@@ -342,3 +344,19 @@ def test_spoken_quote_without_a_price_stays_short():
     )
     assert "priced quote" in text
     assert "audit" not in text.lower()
+
+
+def test_every_suggested_sample_customer_can_be_verified():
+    """A visitor who copies the sample details must not be sent to a dead end."""
+
+    from sales_ivr.runtime import get_crm
+
+    customer = next(c for c in get_crm()["customers"] if c["phone"] == "15551234001")
+    page = (Path(chat_service.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    for text in (chat_service.TEXT_WELCOME, page):
+        assert "555-123-4001" in text
+        assert f"ZIP code {customer['zip_code']}" in text
+
+
+def test_prompt_leaves_phone_validation_to_code():
+    assert "Code checks the phone number, not you." in chat_service.CONVERSATION_SYSTEM

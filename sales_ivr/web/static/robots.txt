@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://sales.firstpassquotes.com/sitemap.xml
+Sitemap: https://sales.afterhoursquotes.net/sitemap.xml

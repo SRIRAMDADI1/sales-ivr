@@ -1,6 +1,6 @@
 # Stop billing for the public site.
 # Deletes the AKS cluster (node, disk, load balancer, public IP) and the Basic registry.
-# Leaves the resource group, Azure OpenAI, and the sales.firstpassquotes.com DNS record in place.
+# Leaves the resource group, Azure OpenAI, and the sales.afterhoursquotes.net DNS record in place.
 # Does not ask for confirmation. Run it only when the site should go dark.
 
 $ErrorActionPreference = "Stop"

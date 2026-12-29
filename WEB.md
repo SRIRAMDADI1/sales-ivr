@@ -1,4 +1,4 @@
-# Firstpass Quotes web chat — local run + public Kubernetes deploy
+# After Hours Quotes web chat — local run + public Kubernetes deploy
 
 Conversational agent front door for the Sales IVR. Customers can speak naturally, provide
 details in any order, revise facts after a quote, and ask the agent to rerun the complete
@@ -67,7 +67,7 @@ Use **one** PowerShell window. Run sections in order.
 | Public load balancer                     | `http://<dns-label>.<region>.cloudapp.azure.com` |
 
 
-The load balancer URL is **HTTP** and is only for health checks. The public site is **https://sales.firstpassquotes.com**, a CNAME to `<dns-label>.<region>.cloudapp.azure.com`. HTTPS is provided in front of that name. Voice needs the HTTPS address.
+The load balancer URL is **HTTP** and is only for health checks. The public site is **https://sales.afterhoursquotes.net**, a CNAME to `<dns-label>.<region>.cloudapp.azure.com`. HTTPS is provided in front of that name. Voice needs the HTTPS address.
 
 ---
 
@@ -261,8 +261,8 @@ do {
 
 $Url = "http://$DnsLabel.$Location.cloudapp.azure.com"
 Write-Host "Health: $Url/api/health"
-Write-Host "Site:   https://sales.firstpassquotes.com"
-Start-Process "https://sales.firstpassquotes.com"
+Write-Host "Site:   https://sales.afterhoursquotes.net"
+Start-Process "https://sales.afterhoursquotes.net"
 ```
 
 ---
@@ -301,10 +301,10 @@ Look for:
 
 ### B11. (Optional) Google Search
 
-`sales_ivr/web/static/sitemap.xml` and `sales_ivr/web/static/robots.txt` already use `https://sales.firstpassquotes.com`.
+`sales_ivr/web/static/sitemap.xml` and `sales_ivr/web/static/robots.txt` already use `https://sales.afterhoursquotes.net`.
 
-1. [Google Search Console](https://search.google.com/search-console) → add property → URL prefix `https://sales.firstpassquotes.com/`.
-2. Submit sitemap `https://sales.firstpassquotes.com/sitemap.xml`.
+1. [Google Search Console](https://search.google.com/search-console) → add property → URL prefix `https://sales.afterhoursquotes.net/`.
+2. Submit sitemap `https://sales.afterhoursquotes.net/sitemap.xml`.
 3. Indexing can take days/weeks.
 
 Google does **not** host the site — it only indexes that public URL.

@@ -39,6 +39,8 @@ SYSTEM = """You are ProductRecommendationAgent for an insurance sales IVR.
    plus any other rating fact they gave (deductible, claims_count, smoker as 0 or 1). Pass real
    measurements, never multipliers: driver_age 40, vehicle_year 2019, annual_mileage 9000.
    Omit anything the caller did not tell you. Never guess.
+   A clean record, no accidents, or no claims always means claims_count 0. If the caller says nothing
+   about their record or claims, omit claims_count.
 5) List up to three recommended_products (id, line, name, score 0-1, rationale).
 If nothing fits in that state, set route_to_handoff=true.
 Do not state a price anywhere. Pricing happens after you finish.

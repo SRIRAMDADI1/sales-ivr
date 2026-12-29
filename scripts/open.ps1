@@ -1,4 +1,4 @@
-# Bring https://sales.firstpassquotes.com back after scripts/close.ps1.
+# Bring https://sales.afterhoursquotes.net back after scripts/close.ps1.
 # Recreates the Basic registry, builds and pushes the image, creates the free-tier
 # AKS cluster, restores the OpenAI secret from .env, and applies the manifests.
 # Cluster create is usually 5-10 minutes. Run this before the site needs to be up.
@@ -110,6 +110,6 @@ do {
 $url = "http://$DnsLabel.$Location.cloudapp.azure.com"
 Invoke-RestMethod "$url/api/health"
 Write-Host "Health: $url/api/health"
-Write-Host "Site:   https://sales.firstpassquotes.com"
-Write-Host "sales.firstpassquotes.com works when it is a CNAME to $DnsLabel.$Location.cloudapp.azure.com."
+Write-Host "Site:   https://sales.afterhoursquotes.net"
+Write-Host "sales.afterhoursquotes.net works when it is a CNAME to $DnsLabel.$Location.cloudapp.azure.com."
 Write-Host "GitHub deploys need a new KUBE_CONFIG secret; this cluster's kubeconfig replaced the previous one."

@@ -1,1 +1,1 @@
-"""Web package for the Firstpass Quotes chat front door."""
+"""Web package for the After Hours Quotes chat front door."""

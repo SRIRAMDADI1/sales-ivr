@@ -31,7 +31,7 @@ class CustomerFacingSummary(BaseModel):
     )
 
 
-SYSTEM = """You are CustomerPresentationAgent for Firstpass Quotes.
+SYSTEM = """You are CustomerPresentationAgent for After Hours Quotes.
 Your job: rewrite internal Sales IVR pipeline JSON into clear, friendly copy
 a retail insurance customer would want to read.
 
@@ -111,9 +111,9 @@ def fallback_customer_summary(pipeline_payload: dict[str, Any]) -> CustomerFacin
         summary = quote.get("summary") or "coverage tailored to your answers"
         if quote.get("premium_basis") == "term":
             return CustomerFacingSummary(
-                headline="Your first pass is ready",
+                headline="Your estimate is ready",
                 body=(
-                    f"Thanks for chatting with Firstpass. Based on what you shared, "
+                    f"Thanks for chatting with After Hours Quotes. Based on what you shared, "
                     f"your estimated one-time premium is ${monthly:.2f}.\n\n"
                     f"This estimate covers: {summary}. "
                     "A licensed specialist can confirm eligibility and finalize your options."
@@ -128,9 +128,9 @@ def fallback_customer_summary(pipeline_payload: dict[str, Any]) -> CustomerFacin
                 ],
             )
         return CustomerFacingSummary(
-            headline="Your first pass is ready",
+            headline="Your estimate is ready",
             body=(
-                f"Thanks for chatting with Firstpass. Based on what you shared, "
+                f"Thanks for chatting with After Hours Quotes. Based on what you shared, "
                 f"your estimated premium is ${monthly:.2f} per month "
                 f"(${annual:.2f} per year).\n\n"
                 f"This estimate covers: {summary}. "
@@ -165,7 +165,7 @@ def fallback_customer_summary(pipeline_payload: dict[str, Any]) -> CustomerFacin
         return CustomerFacingSummary(
             headline="A licensed agent can help with this",
             body=(
-                f"Thanks for reaching out to Firstpass. Based on your request, "
+                f"Thanks for reaching out to After Hours Quotes. Based on your request, "
                 f"our {queue} team is the right place to continue.\n\n"
                 "Ask me to connect you whenever you're ready."
             ),
@@ -177,7 +177,7 @@ def fallback_customer_summary(pipeline_payload: dict[str, Any]) -> CustomerFacin
             ],
         )
     return CustomerFacingSummary(
-        headline="Thanks for contacting Firstpass",
+        headline="Thanks for contacting After Hours Quotes",
         body=(
             "We've finished reviewing your request. "
             "A team member can help with next steps if you still need assistance."

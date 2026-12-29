@@ -1,4 +1,4 @@
-"""Firstpass Quotes web chat + Sales IVR pipeline API."""
+"""After Hours Quotes web chat + Sales IVR pipeline API."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Firstpass Quotes",
+    title="After Hours Quotes",
     description="Conversational quote agent backed by the Sales IVR agent pipeline",
     version="0.2.0",
     lifespan=_lifespan,

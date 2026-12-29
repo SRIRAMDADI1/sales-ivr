@@ -19,7 +19,7 @@ Findings are marked **Reproduced** (triggered by running the code with a fake LL
 | F6 sessions | Fixed in code | Redis store and manifest added; not yet run on the cluster |
 | F7 timeouts | Fixed, except background jobs | A web quote fell from about 13 model calls to 2, so jobs were left out |
 | F8 errors | Fixed | |
-| F9 abuse limits | Partly | Shared and per-chat limits work. Per-visitor limits need `CLIENT_IP_HEADER`. No Azure budget alert |
+| F9 abuse limits | Partly | Per-visitor (through Cloudflare), per-chat and shared limits work. No Azure budget alert |
 | F10 identity, F11 internal data | Fixed | |
 | F12 hardening | Partly | Non-root app, private Grafana, call endpoint removed. TLS ingress and OIDC remain |
 | F13 privacy | Partly | A factual notice is on the site. The policy itself needs an owner |

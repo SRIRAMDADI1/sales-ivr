@@ -40,10 +40,10 @@ spec:
               value: "8001"
             - name: REDIS_URL
               value: redis://firstpass-redis:6379/0
-            # Name the header your HTTPS proxy always overwrites with the visitor's address
-            # (CF-Connecting-IP on Cloudflare). Empty means only shared limits apply.
+            # Cloudflare overwrites this with the visitor's address. Somebody calling the load
+            # balancer directly can fake it, but still meets the shared limits.
             - name: CLIENT_IP_HEADER
-              value: ""
+              value: CF-Connecting-IP
             - name: PULSE_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:

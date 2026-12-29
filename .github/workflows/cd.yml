@@ -89,6 +89,6 @@ jobs:
       - name: Check public health
         run: |
           set -euo pipefail
-          url="http://${AZURE_DNS_LABEL}.${AZURE_LOCATION}.cloudapp.azure.com/api/health"
+          url="http://${AZURE_DNS_LABEL}.${AZURE_LOCATION}.cloudapp.azure.com/api/ready"
           curl --fail --silent --show-error --retry 6 --retry-delay 10 --retry-all-errors "$url"
           echo

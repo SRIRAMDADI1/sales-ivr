@@ -205,7 +205,7 @@ def _next_quote_revision(chat: ChatSession) -> int:
 
 
 TEXT_WELCOME = (
-    "Welcome to Firstpass Quotes. I'm here to help you get a first look at coverage. "
+    "Welcome to After Hours Quotes. I'm here to help you get a first look at coverage. "
     "Tell me what you need, in your own words. We cover all 50 states and Washington, D.C. "
     "You can share details in any order, ask questions, or change something after I put a quote together.\n\n"
     "When you want a price, just ask. "
@@ -213,7 +213,7 @@ TEXT_WELCOME = (
 )
 
 VOICE_WELCOME = (
-    "Hi, I'm the Firstpass quote assistant. "
+    "Hi, I'm the After Hours quote assistant. "
     "Talk to me the way you would talk to a person. "
     "Tell me what coverage you need, and I'll ask if I'm missing anything. "
     "What can I help you with?"

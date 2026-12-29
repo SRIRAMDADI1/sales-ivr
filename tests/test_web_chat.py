@@ -220,7 +220,7 @@ def test_voice_start_endpoint_uses_a_spoken_greeting():
 
     typed = client.post("/api/chat/start")
     assert typed.status_code == 200
-    assert "Welcome to Firstpass Quotes" in typed.json()["reply"]
+    assert "Welcome to After Hours Quotes" in typed.json()["reply"]
 
     rejected = client.post("/api/chat/start?channel=sms")
     assert rejected.status_code == 422

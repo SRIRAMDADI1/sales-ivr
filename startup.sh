@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Firstpass Quotes / Azure App Service startup
+# After Hours Quotes / Azure App Service startup
 #
 # Root cause this script guards against:
 # 1) Oryx extracts the built app to /tmp/<id> and only puts antenv on PYTHONPATH.

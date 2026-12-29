@@ -26,7 +26,7 @@ _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 server = MCPServer(
     "Pulse",
     instructions=(
-        "Read-only view of Firstpass Quotes Pulse: local AI call cost, tokens, "
+        "Read-only view of After Hours Quotes Pulse: local AI call cost, tokens, "
         "latency, and per-agent usage. These tools never record or change usage. "
         "They see the ledger on this machine, which is the same file the local "
         "web app writes."

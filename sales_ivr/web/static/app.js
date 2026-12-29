@@ -4,8 +4,6 @@ const messagesEl = document.getElementById("messages");
 const resultEmpty = document.getElementById("resultEmpty");
 const resultLoading = document.getElementById("resultLoading");
 const resultBody = document.getElementById("resultBody");
-const jsonDetails = document.getElementById("jsonDetails");
-const sessionJson = document.getElementById("sessionJson");
 const stepPill = document.getElementById("stepPill");
 const startBtn = document.getElementById("startBtn");
 const newBtn = document.getElementById("newBtn");
@@ -41,7 +39,7 @@ const ORB_LABEL = {
   speaking: "Assistant is speaking. Microphone is off.",
   listening: "Your turn. Microphone is on.",
   thinking: "Microphone is off.",
-  hold: "On hold. Connecting you to an agent.",
+  hold: "Tap the call button to reach an agent.",
   idle: "Talk, or tap to interrupt",
 };
 
@@ -148,7 +146,6 @@ function setResultPanel(mode) {
   resultEmpty.hidden = mode !== "empty";
   resultLoading.hidden = mode !== "loading";
   resultBody.hidden = mode !== "result";
-  jsonDetails.hidden = mode !== "result";
   if (mode === "loading") {
     showStep("loading_quote");
   }
@@ -172,6 +169,10 @@ function renderResult(result) {
   const nextSteps = (summary.next_steps || [])
     .map((item) => `<li>${escapeHtml(humanize(item))}</li>`)
     .join("");
+  // Exact state wording. Do not run it through humanize().
+  const disclosures = (result.disclosures || [])
+    .map((item) => `<li>${escapeHtml(item.text)}</li>`)
+    .join("");
 
   resultBody.innerHTML = `
     <div class="summary-card">
@@ -190,25 +191,10 @@ function renderResult(result) {
       }
       ${nextSteps ? `<p class="summary-label">Next steps</p><ul class="summary-list">${nextSteps}</ul>` : ""}
       ${summary.disclaimer ? `<p class="summary-disclaimer">${escapeHtml(humanize(summary.disclaimer))}</p>` : ""}
+      ${disclosures ? `<p class="summary-label">Required state disclosures</p><ul class="summary-list disclosures">${disclosures}</ul>` : ""}
     </div>
   `;
 
-  sessionJson.textContent = JSON.stringify(
-    {
-      session_json: result.session_json,
-      status: result.status,
-      intent: result.intent,
-      product_id: result.product_id,
-      quote: result.quote,
-      handoff: result.handoff,
-      llm_calls: result.llm_calls,
-      total_tokens: result.total_tokens,
-      quote_revision: result.quote_revision,
-      conversation_context: result.conversation_context,
-    },
-    null,
-    2
-  );
 }
 
 function restoreResultPanel() {
@@ -337,7 +323,7 @@ async function beginHumanTransfer(data, channel) {
     const spoke = await speakIfLive(data.reply);
     if (!spoke) return;
     humanHold = true;
-    setVoiceStatus("hold", `Connecting you to an agent at ${transfer.destination_display}`);
+    setVoiceStatus("hold", `Tap the call button to reach an agent at ${transfer.destination_display}`);
   }
 }
 
@@ -371,7 +357,6 @@ async function deliverTurn(message, channel) {
   if (data.transfer) {
     if (channel === "voice") sessionChannel = "voice";
     await beginHumanTransfer(data, channel);
-    window.location.assign(humanCallUrl(data.transfer));
     return;
   }
   if (channel === "voice") {
@@ -394,7 +379,6 @@ async function deliverTurn(message, channel) {
     else restoreResultPanel();
     if (quoteData.transfer) {
       await beginHumanTransfer(quoteData, channel);
-      window.location.assign(humanCallUrl(quoteData.transfer));
       return;
     }
     if (channel === "voice") await speakIfLive(quoteData.reply);
@@ -519,7 +503,7 @@ async function runVoiceLoop(greeting) {
     activeCall = null;
     if (stayOnHold) {
       showVoiceStage();
-      setVoiceStatus("hold", voiceCaption.textContent || "Connecting you to an agent");
+      setVoiceStatus("hold", voiceCaption.textContent || "Tap the call button to reach an agent");
       input.disabled = true;
     } else {
       hideVoiceStage();

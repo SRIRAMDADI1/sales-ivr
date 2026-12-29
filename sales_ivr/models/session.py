@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +47,7 @@ class AgentHandoff(BaseModel):
     to_node: OrchestratorNode
     reason: str
     payload_bytes: int = 0
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class AuditEntry(BaseModel):
@@ -56,7 +56,7 @@ class AuditEntry(BaseModel):
     node: OrchestratorNode
     status: str
     message: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -133,6 +133,8 @@ class RecommendedProduct(BaseModel):
 
 class QuoteResult(BaseModel):
     product_id: str
+    tier_id: str = ""
+    premium_basis: str = "monthly"
     product_line: ProductLine
     quote_amount_monthly: float = Field(ge=0)
     quote_amount_annual: float = Field(ge=0)
@@ -141,7 +143,16 @@ class QuoteResult(BaseModel):
     collected_factors: dict[str, Any] = Field(default_factory=dict)
 
 
+class Disclosure(BaseModel):
+    """Exact approved wording. Show it as written; never paraphrase it."""
+
+    disclosure_id: str
+    text: str
+    required: bool = True
+
+
 class ComplianceResult(BaseModel):
+    disclosures: list[Disclosure] = Field(default_factory=list)
     disclosures_read: list[str] = Field(default_factory=list)
     compliance_passed: bool = False
     violations: list[str] = Field(default_factory=list)
@@ -173,6 +184,11 @@ class CallSession(BaseModel):
     product_line_hint: ProductLine | None = None
     recommended_products: list[RecommendedProduct] = Field(default_factory=list)
     selected_product_id: str | None = None
+    selected_tier_id: str | None = None
+    rating_attributes: dict[str, float] = Field(default_factory=dict)
+    # The caller asked for a price and cannot reply during this run (web chat).
+    # The intent is already known, and nothing here may count as accepting the quote.
+    quote_only: bool = False
     quote: QuoteResult | None = None
     compliance: ComplianceResult | None = None
     handoff: HandoffSummary | None = None
@@ -202,6 +218,8 @@ class IVRState(BaseModel):
     handoffs: list[AgentHandoff] = Field(default_factory=list)
     llm_usage: list[LLMUsage] = Field(default_factory=list)
     error: str | None = None
+    # time.monotonic() value after which no new model call starts.
+    deadline: float | None = None
 
     def append_audit(
         self,
@@ -223,11 +241,12 @@ def export_json_schema(output_dir: Path) -> dict[str, Path]:
 
     output_dir.mkdir(parents=True, exist_ok=True)
     paths: dict[str, Path] = {}
-    for name, model in [
+    models: list[tuple[str, type[BaseModel]]] = [
         ("CallSession", CallSession),
         ("IVRState", IVRState),
         ("CallerUtterance", CallerUtterance),
-    ]:
+    ]
+    for name, model in models:
         path = output_dir / f"{name}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2), encoding="utf-8")
         paths[name] = path

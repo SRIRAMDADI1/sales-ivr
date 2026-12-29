@@ -1,12 +1,17 @@
-"""Local Pulse ledger: every AI call on this site, with cost and latency."""
+"""Local Pulse ledger: recent AI calls on this machine, with cost and latency.
+
+This is a per-process diagnostic file. In Kubernetes it starts empty on each deploy;
+Prometheus is the system of record for totals over time.
+"""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,30 +29,29 @@ _PRICES: dict[str, tuple[float, float]] = {
     "gpt-5": (1.25, 10.00),
     "gpt-5-mini": (0.25, 2.00),
     "gpt-5-nano": (0.05, 0.40),
-    "default": (1.00, 3.00),
+    # Global standard rate. Regional Azure deployments can cost more.
+    "gpt-5.4": (2.50, 15.00),
 }
+# Azure names a pinned model like gpt-4o-mini-2024-07-18.
+_DATE_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
 def ledger_path() -> Path:
     raw = os.environ.get("PULSE_LEDGER_PATH")
     if raw:
         return Path(raw)
-    azure_data = Path("/home/data")
+    azure_data = Path("/home/data")  # App Service persistent storage
     if azure_data.is_dir():
         return azure_data / "pulse_usage.jsonl"
     return Path(__file__).resolve().parents[2] / "data" / "pulse_usage.jsonl"
 
 
-def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    key = (model or "default").strip().lower()
-    prices = _PRICES.get("default", (1.0, 3.0))
-    if key in _PRICES:
-        prices = _PRICES[key]
-    else:
-        for known in sorted((name for name in _PRICES if name != "default"), key=len, reverse=True):
-            if known in key:
-                prices = _PRICES[known]
-                break
+def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
+    """Estimated cost, or None when the model is not in the price table."""
+
+    prices = _PRICES.get(_DATE_SUFFIX.sub("", (model or "").strip().lower()))
+    if prices is None:
+        return None
     input_per_1m, output_per_1m = prices
     cost = (prompt_tokens / 1_000_000) * input_per_1m
     cost += (completion_tokens / 1_000_000) * output_per_1m
@@ -59,7 +63,7 @@ def record_usage(usage: LLMUsage) -> None:
 
     event = {
         "id": uuid.uuid4().hex,
-        "at": datetime.now(timezone.utc).isoformat(),
+        "at": datetime.now(UTC).isoformat(),
         "agent_name": usage.agent_name,
         "model": usage.model,
         "prompt_tokens": usage.prompt_tokens,
@@ -79,10 +83,21 @@ def record_usage(usage: LLMUsage) -> None:
             handle.write(line + "\n")
 
 
+_CACHE: dict[str, Any] = {"key": None, "events": []}
+
+
 def _load_events() -> list[dict[str, Any]]:
+    """Parsed ledger rows, re-read only when the file has changed."""
+
     path = ledger_path()
-    if not path.exists():
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
         return []
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    with _LOCK:
+        if _CACHE["key"] == key:
+            return _CACHE["events"]
     events: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as handle:
         for raw in handle:
@@ -95,7 +110,13 @@ def _load_events() -> list[dict[str, Any]]:
                 continue
             if isinstance(item, dict):
                 events.append(item)
+    with _LOCK:
+        _CACHE.update(key=key, events=events)
     return events
+
+
+# Pulse and the MCP server both cap how many raw calls they return.
+_MAX_RECENT = 50
 
 
 def _percentile(values: list[int], fraction: float) -> int:
@@ -104,6 +125,83 @@ def _percentile(values: list[int], fraction: float) -> int:
     ordered = sorted(values)
     index = max(0, min(len(ordered) - 1, int(round((len(ordered) - 1) * fraction))))
     return int(ordered[index])
+
+
+def _cap_limit(limit: int) -> int:
+    return max(1, min(int(limit), _MAX_RECENT))
+
+
+def _newest(events: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    return list(reversed(events[-_cap_limit(limit) :]))
+
+
+def recent_calls(limit: int = 12) -> list[dict[str, Any]]:
+    """Newest ledger rows first. `limit` is clamped to 1..50."""
+
+    return _newest(_load_events(), limit)
+
+
+def agent_usage(agent_name: str, recent_limit: int = 12) -> dict[str, Any]:
+    """Roll up one agent. Names match case-insensitively."""
+
+    query = agent_name.strip()
+    events = _load_events()
+    names = sorted({str(item.get("agent_name") or "unknown") for item in events})
+    matched = [
+        item
+        for item in events
+        if query and str(item.get("agent_name") or "").lower() == query.lower()
+    ]
+    if not matched:
+        suggestions = [name for name in names if query and query.lower() in name.lower()]
+        return {
+            "found": False,
+            "query": query,
+            "agents": names,
+            "suggestions": suggestions,
+        }
+
+    prompt = sum(int(item.get("prompt_tokens") or 0) for item in matched)
+    completion = sum(int(item.get("completion_tokens") or 0) for item in matched)
+    total = sum(int(item.get("total_tokens") or 0) for item in matched)
+    cost = round(sum(float(item.get("cost_usd") or 0) for item in matched), 8)
+    latencies = [int(item.get("latency_ms") or 0) for item in matched]
+    tool_calls = sum(int(item.get("tool_calls") or 0) for item in matched)
+    by_model: dict[str, dict[str, Any]] = {}
+    for item in matched:
+        model = str(item.get("model") or "unknown")
+        mix = by_model.setdefault(
+            model,
+            {"model": model, "calls": 0, "total_tokens": 0, "cost_usd": 0.0},
+        )
+        mix["calls"] += 1
+        mix["total_tokens"] += int(item.get("total_tokens") or 0)
+        mix["cost_usd"] += float(item.get("cost_usd") or 0)
+    models = [
+        {
+            "model": mix["model"],
+            "calls": mix["calls"],
+            "total_tokens": mix["total_tokens"],
+            "cost_usd": round(mix["cost_usd"], 8),
+        }
+        for mix in by_model.values()
+    ]
+    models.sort(key=lambda row: row["total_tokens"], reverse=True)
+
+    return {
+        "found": True,
+        "agent_name": str(matched[-1].get("agent_name") or query),
+        "calls": len(matched),
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": total,
+        "cost_usd": cost,
+        "avg_latency_ms": int(sum(latencies) / len(latencies)),
+        "p95_latency_ms": _percentile(latencies, 0.95),
+        "tool_calls": tool_calls,
+        "models": models,
+        "recent": _newest(matched, recent_limit),
+    }
 
 
 def summary() -> dict[str, Any]:
@@ -180,7 +278,7 @@ def summary() -> dict[str, Any]:
         )
     models.sort(key=lambda row: row["total_tokens"], reverse=True)
 
-    recent = list(reversed(events[-12:]))
+    recent = _newest(events, 12)
     return {
         "call_count": len(events),
         "prompt_tokens": prompt,
@@ -189,6 +287,8 @@ def summary() -> dict[str, Any]:
         "cost_usd": cost,
         "avg_latency_ms": avg_latency,
         "p95_latency_ms": _percentile(latencies, 0.95),
+        # Calls to models missing from the price table are not in cost_usd.
+        "unpriced_calls": sum(1 for item in events if item.get("cost_usd") is None),
         "agents": agents,
         "models": models,
         "recent": recent,

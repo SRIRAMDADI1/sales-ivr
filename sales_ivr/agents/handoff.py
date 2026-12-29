@@ -24,6 +24,7 @@ Produce a concise handoff summary for a licensed human agent including:
 caller identity, verification status, intent, products/quote if any, compliance status, objections.
 Choose recommended_queue: sales, service, claims, or billing.
 Priority 1 (urgent) to 5 (low). Claims and verification failures should be higher priority (lower number).
+If after_hours is true, ivr_message must say the desk is closed and an agent will help when it opens.
 Return JSON only.
 """
 
@@ -33,10 +34,12 @@ def handoff(state: IVRState) -> IVRState:
     result = run_structured_agent(
         agent_name="HumanHandoffAgent",
         system_prompt=SYSTEM,
-        user_payload=session_snapshot(state),
+        user_payload={
+            **session_snapshot(state),
+            "customer_id": session.caller_profile.customer_id,
+        },
         output_model=HandoffResult,
         state=state,
-        enable_tools=False,
         use_capable_model=True,
     )
 

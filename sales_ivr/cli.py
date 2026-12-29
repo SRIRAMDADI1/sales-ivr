@@ -4,12 +4,11 @@ import argparse
 import json
 from pathlib import Path
 
-from sales_ivr.config import load_config, resolve_path
+from sales_ivr.config import resolve_path
 from sales_ivr.fixtures.loader import build_initial_state, load_session_fixture
-from sales_ivr.llm import reset_llm_client
 from sales_ivr.models import IVRState
 from sales_ivr.orchestrator import run_session
-from sales_ivr.runtime import clear_resource_cache
+from sales_ivr.runtime import get_config, set_config_path
 
 
 def _coerce_state(result: IVRState | dict) -> IVRState:
@@ -74,12 +73,11 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="Print full result JSON")
     args = parser.parse_args()
 
-    clear_resource_cache()
-    reset_llm_client()
     config_path = args.config or Path("config.yaml")
     if not config_path.exists():
         config_path = Path(__file__).resolve().parent.parent / "config.yaml"
-    config = load_config(config_path)
+    set_config_path(config_path)
+    config = get_config()
     fixtures_dir = resolve_path(config, config.paths.fixtures_dir)
     fixture_path = fixtures_dir / args.fixture
     session = load_session_fixture(fixture_path)

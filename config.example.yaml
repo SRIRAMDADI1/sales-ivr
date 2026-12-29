@@ -7,10 +7,11 @@ carrier:
 
 runtime:
   max_objection_loops: 2
-  max_verification_attempts: 2
+  timezone: "America/New_York"
   after_hours_start: "18:00"
   after_hours_end: "08:00"
   max_agent_tool_rounds: 4
+  pipeline_timeout_seconds: 90
   # Called when a customer asks the IVR for a human.
   human_agent_phone: "610-812-6519"
 
@@ -27,6 +28,8 @@ llm:
   deployment_capable: "gpt-4o-mini"
   temperature: 0.2
   max_tokens: 1200
+  request_timeout_seconds: 30
+  max_retries: 1
 
 paths:
   catalog_dir: "sales_ivr/catalog/products"

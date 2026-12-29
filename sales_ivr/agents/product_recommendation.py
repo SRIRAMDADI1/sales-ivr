@@ -1,31 +1,47 @@
-"""ProductRecommendationAgent — LLM agent with catalog tools."""
+"""ProductRecommendationAgent: choose product, tier and rating facts from the catalog.
+
+The model chooses. Code checks the choice against the catalog and, later, prices it.
+"""
 
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from sales_ivr.agents.context import session_snapshot
+from sales_ivr.agents.context import carrier_note, session_snapshot
+from sales_ivr.catalog.loader import filter_by_state, get_product
 from sales_ivr.llm import run_structured_agent
 from sales_ivr.models import AgentHandoff, IVRResponse, IVRState, RecommendedProduct
-from sales_ivr.models.enums import OrchestratorNode, ProductLine
+from sales_ivr.models.enums import OrchestratorNode
+from sales_ivr.runtime import get_catalog, get_config
 
 
 class ProductRecResult(BaseModel):
     recommended_products: list[RecommendedProduct] = Field(default_factory=list)
     selected_product_id: str | None = None
+    selected_tier_id: str | None = None
+    rating_attributes: dict[str, float] = Field(
+        default_factory=dict,
+        description="Real-world values the caller stated, keyed by required_factors names.",
+    )
     route_to_handoff: bool = False
     ivr_message: str = ""
     notes: str = ""
 
 
 SYSTEM = """You are ProductRecommendationAgent for an insurance sales IVR.
-Use list_products filtered by the caller's state and, when you have one, product_line_hint.
-Read each product name and description. Pick the product the caller actually asked for.
-Do not default to personal auto when they named another coverage.
-Respect min_age when the caller's age is known.
-Return a ranked recommended_products list (id, line, name, score 0-1, rationale).
-Set selected_product_id to the top recommendation.
-If nothing is eligible in that state, set route_to_handoff=true.
+1) Call list_products, passing product_line when you can tell it from the conversation. It returns
+   only products offered in the caller's state.
+2) Read each name and description. Pick the product the caller actually asked for. Do not default
+   to personal auto when they named another coverage. Respect min_age when the age is known.
+3) Set selected_product_id, and selected_tier_id to the tier that fits what they asked for. With no
+   preference stated, choose the middle tier.
+4) Fill rating_attributes from the caller's own words, using the product's required_factors names
+   plus any other rating fact they gave (deductible, claims_count, smoker as 0 or 1). Pass real
+   measurements, never multipliers: driver_age 40, vehicle_year 2019, annual_mileage 9000.
+   Omit anything the caller did not tell you. Never guess.
+5) List up to three recommended_products (id, line, name, score 0-1, rationale).
+If nothing fits in that state, set route_to_handoff=true.
+Do not state a price anywhere. Pricing happens after you finish.
 Return JSON only.
 """
 
@@ -35,45 +51,60 @@ def product_recommendation(state: IVRState) -> IVRState:
     result = run_structured_agent(
         agent_name="ProductRecommendationAgent",
         system_prompt=SYSTEM,
-        user_payload=session_snapshot(state),
+        user_payload={**session_snapshot(state), "carrier_note": carrier_note()},
         output_model=ProductRecResult,
         state=state,
-        enable_tools=True,
+        tools=("list_products",),
+        use_capable_model=True,
     )
 
-    session.recommended_products = result.recommended_products[:5]
-    session.selected_product_id = result.selected_product_id
-    if result.route_to_handoff or not session.selected_product_id:
+    home = session.caller_profile.state
+    supported = home is not None and home in get_config().carrier.supported_states
+    offered = filter_by_state(list(get_catalog()), home) if home and supported else []
+    product = get_product(offered, result.selected_product_id or "")
+    tier_ids = {t.tier_id for t in product.tiers} if product else set()
+
+    session.recommended_products = [
+        r for r in result.recommended_products if get_product(offered, r.product_id)
+    ][:5]
+    problem = None
+    if result.route_to_handoff:
+        problem = "agent found no suitable product"
+    elif product is None:
+        problem = f"product {result.selected_product_id} is not offered in {home}"
+    elif result.selected_tier_id not in tier_ids:
+        problem = f"tier {result.selected_tier_id} is not part of {product.product_id}"
+
+    if problem:
         state.route_to_handoff = True
+        session.selected_product_id = None
+    else:
+        session.selected_product_id = result.selected_product_id
+        session.selected_tier_id = result.selected_tier_id
+        session.rating_attributes = result.rating_attributes
 
     session.ivr_responses.append(
         IVRResponse(
-            text=result.ivr_message
-            or (
+            text=(
                 "I couldn't find an eligible product."
-                if state.route_to_handoff
-                else f"I recommend product {session.selected_product_id}."
+                if problem or product is None
+                else f"I recommend {product.name}."
             ),
             node=OrchestratorNode.PRODUCT_RECOMMENDATION,
-            prompt_type="handoff" if state.route_to_handoff else "recommendation",
+            prompt_type="handoff" if problem else "recommendation",
         )
-    )
-    to_node = (
-        OrchestratorNode.HANDOFF
-        if state.route_to_handoff
-        else OrchestratorNode.QUOTE_GENERATION
     )
     state.append_audit(
         OrchestratorNode.PRODUCT_RECOMMENDATION,
-        "failed" if state.route_to_handoff else "success",
-        result.notes or f"selected={session.selected_product_id}",
+        "failed" if problem else "success",
+        problem or f"selected={session.selected_product_id}/{session.selected_tier_id}",
         count=len(session.recommended_products),
     )
     state.handoffs.append(
         AgentHandoff(
             from_node=OrchestratorNode.PRODUCT_RECOMMENDATION,
-            to_node=to_node,
-            reason="no_eligible_products" if state.route_to_handoff else "product_selected",
+            to_node=OrchestratorNode.HANDOFF if problem else OrchestratorNode.QUOTE_GENERATION,
+            reason="no_eligible_products" if problem else "product_selected",
         )
     )
     return state

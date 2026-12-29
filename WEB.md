@@ -37,7 +37,7 @@ Open: [http://127.0.0.1:8000](http://127.0.0.1:8000)
 5. Details: `I drive a 2020 sedan about twelve thousand miles a year`
 6. Confirm: `yes`
 
-Live quotes need Azure OpenAI (key + endpoint + a **deployed** model matching `config.yaml` → `llm.deployment`). Without that, the app returns your input (passthrough).
+Live quotes need Azure OpenAI (key + endpoint + a **deployed** model matching `config.yaml` → `llm.deployment`). Without that, the chat asks the customer to try again.
 
 ---
 
@@ -213,7 +213,7 @@ docker push $Image
 
 ### B8. Point kubectl at the cluster and store the OpenAI secret
 
-Empty key and endpoint are valid. The site still starts; quotes stay in passthrough until you set both.
+Empty key and endpoint are valid. The site still starts; chat and quotes stay unavailable until you set both.
 
 ```powershell
 az aks get-credentials --resource-group $ResourceGroup --name $AksName --overwrite-existing
@@ -234,6 +234,12 @@ kubectl create secret generic firstpass-openai `
 
 ```powershell
 cd <this-repo>
+
+# Staff usage panel at /#pulse (optional, 12+ characters). Without it the panel stays off.
+# kubectl create secret generic firstpass-pulse --from-literal=password="<choose one>"
+
+kubectl apply -f .\k8s\redis.yaml
+kubectl rollout status deployment/firstpass-redis --timeout=120s
 
 (Get-Content .\k8s\deployment.yaml -Raw) -replace 'REPLACE_ACR', $AcrName |
   kubectl apply -f -
@@ -340,6 +346,21 @@ kubectl rollout restart deployment/firstpass-quotes
 
 
 
+## Grafana
+
+Grafana is not public. Open it through the cluster:
+
+```powershell
+kubectl port-forward svc/firstpass-grafana 3000:80
+Start-Process "http://localhost:3000"
+```
+
+If an earlier deploy created the public Grafana address, applying `k8s/grafana.yaml` removes it.
+
+---
+
+
+
 ## Part D — Tear down (stop billing)
 
 ```powershell
@@ -386,5 +407,5 @@ npx localtunnel --port 8000
 - `POST /api/chat/start` → `{ session_id, reply, step }`
 - `POST /api/chat/start?channel=voice` starts a spoken call (same agent, short replies)
 - `POST /api/chat/message` → `{ reply, done, result, ... }`
-- `GET /api/health`
+- `GET /api/health` (process is alive), `GET /api/ready` (session store is reachable)
 

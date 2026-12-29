@@ -71,7 +71,7 @@ def test_compliance_pack_for_every_appointed_state():
     compliance_dir = _root() / "sales_ivr" / "compliance" / "disclosures"
     assert list_available_states(compliance_dir) == sorted(ALL_CODES)
     california = load_state_compliance(compliance_dir, "CA")
-    assert any(item.disclosure_id == "ca-rate-notice" for item in california.disclosures)
+    assert any(item.disclosure_id == "ca-non-binding" for item in california.disclosures)
     ohio = load_state_compliance(compliance_dir, "OH")
     assert any("state fund" in note.lower() or "workers" in note.lower() for note in ohio.market_notes)
     florida = load_state_compliance(compliance_dir, "FL")
@@ -81,6 +81,15 @@ def test_compliance_pack_for_every_appointed_state():
         assert pack.regulator
         assert len(pack.disclosures) >= 3
         assert "guaranteed approval" in pack.prohibited_phrases
+
+
+def test_no_pack_claims_filed_rates():
+    """This rating plan is illustrative, so no disclosure may say otherwise."""
+
+    compliance_dir = _root() / "sales_ivr" / "compliance" / "disclosures"
+    for code in ALL_CODES:
+        for item in load_state_compliance(compliance_dir, code).disclosures:
+            assert "approved rates" not in item.text.lower()
 
 
 def test_state_changes_the_premium_and_omitting_it_does_not():

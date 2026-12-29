@@ -55,8 +55,10 @@ if ! python -c "import app; import sales_ivr" 2>/dev/null; then
   exit 1
 fi
 
+# One worker: chats and the metrics port belong to a single process.
+# Set REDIS_URL and METRICS_PORT=0 before raising this.
 exec gunicorn \
-  -w 2 \
+  -w 1 \
   -k uvicorn.workers.UvicornWorker \
   --chdir "${APP_ROOT}" \
   --pythonpath "${APP_ROOT}" \

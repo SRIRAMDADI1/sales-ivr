@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from sales_ivr.agents.context import session_snapshot
 from sales_ivr.llm import run_structured_agent
@@ -23,8 +23,9 @@ class ObjectionResult(BaseModel):
 SYSTEM = """You are ObjectionHandlingAgent for an insurance sales IVR.
 Detect objections from caller utterances (price, coverage, competitor) or acceptance.
 If the caller accepts (yes/proceed/sounds good/I'll take it), set quote_accepted=true.
+Only the caller's own words count as acceptance. Never infer it.
 If price objection and objection_loop_count is below max allowed, set recalculate_quote=true
-(and optionally use load_objection_playbook).
+(and optionally use load_objection_playbook). Do not state a new price; pricing runs next.
 Otherwise escalate with route_to_handoff=true.
 Return JSON only.
 """
@@ -41,7 +42,7 @@ def objection_handling(state: IVRState) -> IVRState:
         user_payload=payload,
         output_model=ObjectionResult,
         state=state,
-        enable_tools=True,
+        tools=("load_objection_playbook",),
     )
 
     session.ivr_responses.append(
@@ -58,7 +59,8 @@ def objection_handling(state: IVRState) -> IVRState:
         )
     )
 
-    if result.quote_accepted:
+    approved = session.compliance is not None and session.compliance.compliance_passed
+    if result.quote_accepted and approved:
         session.status = SessionStatus.QUOTE_ACCEPTED
         state.recalculate_quote = False
         state.route_to_handoff = False

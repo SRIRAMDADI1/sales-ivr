@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from sales_ivr.errors import LLMCallFailed, LLMOutputInvalid, LLMUnavailable
 from sales_ivr.models.session import LLMUsage
 from sales_ivr.runtime import get_config
+from sales_ivr.telemetry import record_llm_call
+
+logger = logging.getLogger(__name__)
 
 _PLACEHOLDER_VALUES = frozenset(
     {
@@ -27,9 +33,15 @@ _PLACEHOLDER_VALUES = frozenset(
 _TOKEN_PARAM_MODERN = "max_completion_tokens"
 _TOKEN_PARAM_LEGACY = "max_tokens"
 
-# Cached probe: None = not checked yet
+# Cached probe: None = not checked yet. A failure expires so one bad moment cannot
+# take the service down until somebody restarts it.
 _deployment_ok: bool | None = None
 _unavailable_reason: str | None = None
+_injected = False
+_retry_at = 0.0
+_PROBE_LOCK = threading.Lock()
+TRANSIENT_RETRY_SECONDS = 5.0
+CONFIG_RETRY_SECONDS = 300.0
 
 
 @dataclass
@@ -100,6 +112,8 @@ def resolve_azure_credentials() -> tuple[str, str] | None:
 def get_llm_unavailable_reason() -> str | None:
     """Human-readable reason Azure LLM cannot be used, or None if ready."""
 
+    if _injected:
+        return None
     if get_config().llm.provider.lower() != "azure":
         return (
             f"llm.provider is '{get_config().llm.provider}' (must be 'azure' for live quotes)."
@@ -157,26 +171,27 @@ def token_limit_param_fallback(exc: BaseException) -> str | None:
     return None
 
 
-def mark_deployment_unavailable(reason: str) -> None:
-    global _deployment_ok, _unavailable_reason
+def mark_deployment_unavailable(
+    reason: str, retry_after_seconds: float = CONFIG_RETRY_SECONDS
+) -> None:
+    """Stop calling Azure for a while. The next check after that probes again."""
+
+    global _deployment_ok, _unavailable_reason, _retry_at
     _deployment_ok = False
     _unavailable_reason = reason
+    _retry_at = time.monotonic() + retry_after_seconds
+    logger.warning("llm unavailable: %s", reason)
 
 
 def _probe_deployment() -> bool:
     """Cheap chat call to verify the configured deployment exists."""
 
     global _deployment_ok, _unavailable_reason
-    if _deployment_ok is not None:
-        return _deployment_ok
+    if _deployment_ok or (_deployment_ok is False and time.monotonic() < _retry_at):
+        return bool(_deployment_ok)
 
     creds = resolve_azure_credentials()
     if creds is None:
-        _deployment_ok = False
-        _unavailable_reason = (
-            "Azure OpenAI API key or endpoint is missing. "
-            "Set them in sales-ivr/.env or config.local.yaml."
-        )
         return False
 
     api_key, endpoint = creds
@@ -189,6 +204,8 @@ def _probe_deployment() -> bool:
             api_key=api_key,
             api_version=config.api_version,
             azure_endpoint=endpoint.rstrip("/"),
+            timeout=config.request_timeout_seconds,
+            max_retries=config.max_retries,
         )
         probe_kwargs: dict[str, Any] = {
             "model": deployment,
@@ -216,7 +233,8 @@ def _probe_deployment() -> bool:
             )
             return False
         mark_deployment_unavailable(
-            f"Azure OpenAI is unreachable ({type(exc).__name__}: {exc})."
+            f"Azure OpenAI is unreachable ({type(exc).__name__}: {exc}).",
+            retry_after_seconds=TRANSIENT_RETRY_SECONDS,
         )
         return False
 
@@ -224,11 +242,16 @@ def _probe_deployment() -> bool:
 def azure_llm_enabled() -> bool:
     """True only when provider is azure, credentials exist, and deployment responds."""
 
+    if _injected:
+        return True
     if get_config().llm.provider.lower() != "azure":
         return False
     if resolve_azure_credentials() is None:
         return False
-    return _probe_deployment()
+    if _deployment_ok:
+        return True
+    with _PROBE_LOCK:
+        return _probe_deployment()
 
 
 class AzureOpenAIClient(BaseLLMClient):
@@ -237,7 +260,7 @@ class AzureOpenAIClient(BaseLLMClient):
 
         creds = resolve_azure_credentials()
         if creds is None:
-            raise RuntimeError(
+            raise LLMUnavailable(
                 "Azure OpenAI credentials missing. Put them in sales-ivr/.env or "
                 "config.local.yaml (see .env.example / config.local.yaml.example)."
             )
@@ -252,6 +275,8 @@ class AzureOpenAIClient(BaseLLMClient):
             api_key=api_key,
             api_version=config.api_version,
             azure_endpoint=endpoint.rstrip("/"),
+            timeout=config.request_timeout_seconds,
+            max_retries=config.max_retries,
         )
 
     def _create_completion(self, kwargs: dict[str, Any]) -> Any:
@@ -293,11 +318,14 @@ class AzureOpenAIClient(BaseLLMClient):
             response = self._create_completion(kwargs)
         except Exception as exc:
             if is_deployment_unavailable_error(exc):
-                mark_deployment_unavailable(
+                reason = (
                     f"Azure OpenAI deployment '{deployment}' failed during the call "
                     f"({type(exc).__name__}: {exc})."
                 )
-            raise
+                mark_deployment_unavailable(reason)
+                raise LLMUnavailable(reason) from exc
+            logger.warning("llm call failed", extra={"fields": {"agent": agent_name, "error": type(exc).__name__}})
+            raise LLMCallFailed(f"{agent_name} call failed ({type(exc).__name__}).") from exc
         latency_ms = int((time.perf_counter() - started) * 1000)
 
         choice = response.choices[0]
@@ -327,13 +355,7 @@ class AzureOpenAIClient(BaseLLMClient):
             finish_reason=choice.finish_reason,
         )
 
-        try:
-            from sales_ivr.web.pulse_ledger import record_usage
-
-            record_usage(usage)
-        except Exception:
-            # Usage tracking must not block a quote if the ledger cannot be written.
-            pass
+        record_llm_call(usage)
 
         return LLMResult(
             content=message.content,
@@ -348,34 +370,41 @@ _client: BaseLLMClient | None = None
 
 def get_llm_client() -> BaseLLMClient:
     global _client
-    if _client is not None:
-        return _client
     if not azure_llm_enabled():
-        reason = get_llm_unavailable_reason() or "Azure OpenAI is not available."
-        raise RuntimeError(reason)
-    _client = AzureOpenAIClient()
+        raise LLMUnavailable(get_llm_unavailable_reason() or "Azure OpenAI is not available.")
+    if _client is None:
+        _client = AzureOpenAIClient()
     return _client
 
 
 def set_llm_client(client: BaseLLMClient | None) -> None:
-    global _client
+    """Use a scripted client (tests, evaluation). None returns to Azure."""
+
+    global _client, _injected
     _client = client
+    _injected = client is not None
 
 
 def reset_llm_client() -> None:
-    global _deployment_ok, _unavailable_reason
+    """Forget the client and probe result. For tests and tools, not the request path."""
+
+    global _deployment_ok, _unavailable_reason, _retry_at
     set_llm_client(None)
     _deployment_ok = None
     _unavailable_reason = None
+    _retry_at = 0.0
 
 
 def parse_json_content(content: str | None) -> dict[str, Any]:
-    if not content:
-        return {}
-    text = content.strip()
+    """Parse a JSON object, tolerating a Markdown fence around it."""
+
+    text = (content or "").strip()
     if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:]
-        text = text.strip()
-    return json.loads(text)
+        text = text.strip("`").removeprefix("json").strip()
+    try:
+        data = json.loads(text or "{}")
+    except json.JSONDecodeError as exc:
+        raise LLMOutputInvalid(f"Response was not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise LLMOutputInvalid("Response was not a JSON object.")
+    return data

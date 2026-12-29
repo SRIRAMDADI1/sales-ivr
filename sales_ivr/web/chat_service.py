@@ -3,27 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-import uuid
-from dataclasses import dataclass, field
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from sales_ivr.agents.customer_presentation import format_customer_reply, present_pipeline_result
 from sales_ivr.catalog.jurisdictions import ALL_CODES, normalize_state
-from sales_ivr.catalog.loader import get_product
-from sales_ivr.agents.customer_presentation import (
-    fallback_customer_summary,
-    format_customer_reply,
-    present_pipeline_result,
-)
+from sales_ivr.errors import LLMError, LLMOutputInvalid, LLMUnavailable
 from sales_ivr.fixtures.loader import build_initial_state
-from sales_ivr.llm import ChatMessage, get_llm_client, reset_llm_client
+from sales_ivr.llm import ChatMessage, azure_llm_enabled, get_llm_client
 from sales_ivr.llm.client import get_llm_unavailable_reason, parse_json_content
-from sales_ivr.models import CallSession, CallerProfile, CallerUtterance, IVRState
-from sales_ivr.models.enums import CallChannel
+from sales_ivr.models import CallerProfile, CallerUtterance, CallSession, IVRState
+from sales_ivr.models.enums import CallChannel, Intent
 from sales_ivr.orchestrator import run_session
-from sales_ivr.runtime import clear_resource_cache, get_catalog
 from sales_ivr.transfer import (
     HOLD_MESSAGE,
     agrees_to_human_offer,
@@ -31,7 +26,9 @@ from sales_ivr.transfer import (
     promises_human_handoff,
     wants_human_agent,
 )
+from sales_ivr.web.sessions import ChatSession, get_store, new_session_id
 
+logger = logging.getLogger(__name__)
 
 SUPPORTED_STATES = frozenset(ALL_CODES)
 
@@ -54,42 +51,6 @@ class ConversationTurn(BaseModel):
     change_summary: str | None = None
 
 
-@dataclass
-class ChatSession:
-    session_id: str
-    channel: str = "web_chat"
-    phone: str | None = None
-    state: str | None = None
-    zip_code: str | None = None
-    insurance_need: str | None = None
-    quote_details: str | None = None
-    messages: list[dict[str, str]] = field(default_factory=list)
-    pipeline_result: dict[str, Any] | None = None
-    quote_history: list[dict[str, Any]] = field(default_factory=list)
-    conversation_usage: list[dict[str, Any]] = field(default_factory=list)
-
-    @property
-    def step(self) -> str:
-        """Compatibility field for API clients; the chat no longer has scripted steps."""
-
-        return "quote_ready" if self.pipeline_result else "agent_online"
-
-    def context(self) -> dict[str, Any]:
-        return {
-            "phone": self.phone,
-            "state": self.state,
-            "zip_code": self.zip_code,
-            "insurance_need": self.insurance_need,
-            "quote_details": self.quote_details,
-            "has_quote": self.pipeline_result is not None,
-            "quote_revision": len(self.quote_history) + (1 if self.pipeline_result else 0),
-            "current_quote": (self.pipeline_result or {}).get("quote"),
-        }
-
-
-_SESSIONS: dict[str, ChatSession] = {}
-
-
 def _normalize_phone(raw: str) -> str | None:
     match = PHONE_RE.search(raw)
     if not match:
@@ -103,7 +64,10 @@ def _normalize_phone(raw: str) -> str | None:
 
 
 def _normalize_state(raw: str) -> str | None:
-    return normalize_state(raw)
+    """Resolve the agent's state field. A bare code is explicit here, even "OH" or "IN"."""
+
+    code = raw.strip().upper()
+    return code if code in SUPPORTED_STATES else normalize_state(raw)
 
 
 def _extract_zip(raw: str) -> str | None:
@@ -131,7 +95,7 @@ Conversation rules:
 - If the customer asks to talk to a human, a person, an agent, a representative, or an operator,
   or agrees to a handoff you already offered, set request_human=true and run_pipeline=false.
   Do not keep collecting insurance details. Do not describe a follow-up, a callback, or a later handoff.
-  The reply must be exactly: "Please hold while I connect you to an agent."
+  The reply must be exactly: "Please hold for an agent."
 - After a quote, keep conversing. Answer questions, accept corrections, and rerun when asked.
 - Do not claim a quote was calculated in `reply`; the pipeline result will be shown separately.
 - Do not invent customer facts. Null means no new value was learned.
@@ -178,11 +142,9 @@ def run_conversation_agent(chat: ChatSession) -> ConversationTurn:
         messages=messages,
         response_format={"type": "json_object"},
     )
-    if result.usage:
-        chat.conversation_usage.append(result.usage.model_dump(mode="json"))
     try:
         return ConversationTurn.model_validate(parse_json_content(result.content))
-    except (json.JSONDecodeError, ValidationError):
+    except (LLMOutputInvalid, ValidationError):
         messages.extend(
             [
                 ChatMessage(role="assistant", content=result.content or ""),
@@ -197,12 +159,10 @@ def run_conversation_agent(chat: ChatSession) -> ConversationTurn:
             messages=messages,
             response_format={"type": "json_object"},
         )
-        if repair.usage:
-            chat.conversation_usage.append(repair.usage.model_dump(mode="json"))
         try:
             return ConversationTurn.model_validate(parse_json_content(repair.content))
-        except (json.JSONDecodeError, ValidationError) as exc:
-            raise RuntimeError("The conversation agent returned invalid structured output.") from exc
+        except (LLMOutputInvalid, ValidationError) as exc:
+            raise LLMOutputInvalid("The conversation agent returned invalid structured output.") from exc
 
 
 def _apply_turn(chat: ChatSession, turn: ConversationTurn) -> None:
@@ -259,15 +219,15 @@ VOICE_WELCOME = (
 def create_chat(channel: str = "web_chat") -> ChatSession:
     if channel not in ("web_chat", "voice"):
         raise ValueError(f"Unsupported channel: {channel}")
-    chat = ChatSession(session_id=str(uuid.uuid4()), channel=channel)
+    chat = ChatSession(session_id=new_session_id(), channel=channel)
     welcome = VOICE_WELCOME if channel == "voice" else TEXT_WELCOME
     chat.messages.append({"role": "assistant", "content": welcome})
-    _SESSIONS[chat.session_id] = chat
+    get_store().save(chat)
     return chat
 
 
 def get_chat(session_id: str) -> ChatSession | None:
-    return _SESSIONS.get(session_id)
+    return get_store().load(session_id)
 
 
 def _build_call_session(chat: ChatSession) -> CallSession:
@@ -282,26 +242,16 @@ def _build_call_session(chat: ChatSession) -> CallSession:
         utterances.append(
             CallerUtterance(turn=turn, text=chat.quote_details, confidence=0.96)
         )
-        turn += 1
-    utterances.append(
-        CallerUtterance(
-            turn=turn,
-            text=(
-                "Yes, prepare this preliminary quote using the details above. "
-                "I want to proceed with this estimate."
-            ),
-            confidence=0.99,
-        )
-    )
 
-    phone = chat.phone or "15559876543"
     return CallSession(
         session_id=f"web-{chat.session_id[:8]}-r{_next_quote_revision(chat)}",
-        caller_phone=phone,
+        caller_phone=chat.phone or "",
         channel=CallChannel.VOICE if chat.channel == "voice" else CallChannel.WEB_CHAT,
         language="en-US",
         utterances=utterances,
-        dtmf_digits="1",
+        intent=Intent.NEW_QUOTE,
+        intent_confidence=1.0,
+        quote_only=True,
         caller_profile=CallerProfile(
             zip_code=chat.zip_code,
             state=chat.state,
@@ -309,52 +259,32 @@ def _build_call_session(chat: ChatSession) -> CallSession:
     )
 
 
-def _coerce_state(result: IVRState | dict) -> IVRState:
-    if isinstance(result, IVRState):
-        return result
-    return IVRState.model_validate(result)
+def _build_pipeline_payload(result: IVRState) -> dict[str, Any]:
+    """The customer's view of a finished run. Anything not listed here stays on the server.
 
+    The price is included only when compliance passed.
+    """
 
-def _build_pipeline_payload(result: IVRState, call: CallSession) -> dict[str, Any]:
     session = result.session
+    approved = session.compliance is not None and session.compliance.compliance_passed
     payload: dict[str, Any] = {
         "status": session.status.value,
-        "intent": session.intent.value,
-        "intent_confidence": session.intent_confidence,
-        "caller_type": session.caller_type.value,
-        "customer_id": session.caller_profile.customer_id,
-        "verified": session.caller_profile.verified,
-        "product_id": session.selected_product_id,
         "quote": None,
-        "compliance_passed": (
-            session.compliance.compliance_passed if session.compliance else None
-        ),
+        "disclosures": [],
         "handoff": None,
-        "llm_calls": len(result.llm_usage),
-        "total_tokens": sum(u.total_tokens for u in result.llm_usage),
-        "audit": [
-            {"node": e.node.value, "status": e.status, "message": e.message}
-            for e in result.audit_trail
-        ],
-        "session_json": call.model_dump(mode="json"),
-        "ivr_responses": [r.text for r in session.ivr_responses],
-        "customer_summary": None,
     }
-    if session.quote:
-        product = get_product(list(get_catalog()), session.quote.product_id)
+    if session.quote and session.compliance and approved:
         payload["quote"] = {
             "monthly": session.quote.quote_amount_monthly,
             "annual": session.quote.quote_amount_annual,
             "summary": session.quote.coverage_summary,
-            "script": session.quote.ivr_script,
             "product_line": session.quote.product_line.value,
-            "premium_basis": product.premium_basis if product is not None else "monthly",
+            "premium_basis": session.quote.premium_basis,
         }
+        payload["disclosures"] = [d.model_dump() for d in session.compliance.disclosures]
     if session.handoff:
         payload["handoff"] = {
             "queue": session.handoff.recommended_queue.value,
-            "priority": session.handoff.priority,
-            "summary": session.handoff.summary,
             "on_hold": session.handoff.on_hold,
             "transfer_phone": session.handoff.transfer_phone,
         }
@@ -362,24 +292,29 @@ def _build_pipeline_payload(result: IVRState, call: CallSession) -> dict[str, An
 
 
 def run_pipeline_for_chat(chat: ChatSession) -> dict[str, Any]:
-    clear_resource_cache()
-    reset_llm_client()
-    call = _build_call_session(chat)
-    result = _coerce_state(run_session(build_initial_state(call)))
-    payload = _build_pipeline_payload(result, call)
+    """Run the quote pipeline. Raises LLMError when no trustworthy result exists."""
 
-    try:
-        summary = present_pipeline_result(payload, state=result)
-    except Exception:
-        summary = fallback_customer_summary(payload)
-
+    if not azure_llm_enabled():
+        raise LLMUnavailable(get_llm_unavailable_reason() or "Azure OpenAI is not available.")
+    started = time.monotonic()
+    result = run_session(build_initial_state(_build_call_session(chat)))
+    payload = _build_pipeline_payload(result)
+    summary = present_pipeline_result(payload, state=result)
     payload["customer_summary"] = summary.model_dump(mode="json")
-    payload["llm_calls"] = len(result.llm_usage)
-    payload["total_tokens"] = sum(u.total_tokens for u in result.llm_usage)
     payload["customer_reply"] = format_customer_reply(summary)
     payload["quote_revision"] = _next_quote_revision(chat)
-    payload["conversation_context"] = chat.context()
-    payload["conversation_llm_calls"] = len(chat.conversation_usage)
+    logger.info(
+        "quote finished",
+        extra={
+            "fields": {
+                "status": payload["status"],
+                "priced": payload["quote"] is not None,
+                "model_calls": len(result.llm_usage),
+                "tokens": sum(u.total_tokens for u in result.llm_usage),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        },
+    )
     return payload
 
 
@@ -414,7 +349,7 @@ def spoken_quote_reply(result: dict[str, Any]) -> str:
     quote = result.get("quote") or {}
     handoff = result.get("handoff") or {}
     headline = _spoken_sentences(str(summary.get("headline") or "Your quote is ready."), 1)
-    if quote and "unavailable" not in headline.lower():
+    if quote:
         monthly = float(quote.get("monthly") or 0)
         if quote.get("premium_basis") == "term":
             price = f"The estimated one-time premium is {speak_money(monthly)}."
@@ -425,28 +360,35 @@ def spoken_quote_reply(result: dict[str, Any]) -> str:
                 f"or {speak_money(annual)} a year."
             )
         detail = _spoken_sentences(str(summary.get("body") or quote.get("summary") or ""), 1)
+        disclosure_note = (
+            "Your state's required disclosures are written under the estimate on this page. "
+            if result.get("disclosures")
+            else ""
+        )
         return re.sub(
             r"\s+",
             " ",
             (
                 f"{headline} {price} {detail} "
                 "This is a preliminary estimate, not a final offer. "
-                "You can change any detail and ask me to run it again."
+                f"{disclosure_note}You can change any detail and ask me to run it again."
             ),
         ).strip()
     if handoff:
         if handoff.get("on_hold"):
             return HOLD_MESSAGE
-        queue = str(handoff.get("queue") or "a specialist").replace("_", " ")
-        detail = _spoken_sentences(str(handoff.get("summary") or ""), 1)
-        return f"I'll connect you with {queue}. {detail}".strip()
-    if "unavailable" in headline.lower():
-        return (
-            "I couldn't finish a priced quote just now. "
-            "You can keep talking, and we can try again."
-        )
-    detail = _spoken_sentences(str(summary.get("body") or ""), 2)
-    return f"{headline} {detail}".strip()
+        return NO_PRICE_REPLY
+    return (
+        "I couldn't finish a priced quote just now. "
+        "You can keep talking, and we can try again."
+    )
+
+
+NO_PRICE_REPLY = (
+    "I can't give you a price for this online. "
+    "A licensed agent can help. Would you like me to connect you?"
+)
+UNAVAILABLE_REPLY = "I can't reach the quote assistant right now. Please try again in a moment."
 
 
 def handle_user_message(
@@ -471,6 +413,9 @@ def handle_user_message(
         if turn.request_human or promises_human_handoff(turn.reply):
             return _hold_for_human(chat)
         reply = turn.reply
+        if _states_unpriced_amount(chat, reply):
+            logger.warning("replaced a reply that stated a price no quote supports")
+            reply = "I can only give you a price by running a quote. Would you like me to do that?"
         if turn.run_pipeline:
             missing = _missing_quote_fields(chat)
             if missing:
@@ -486,21 +431,31 @@ def handle_user_message(
                     )
             else:
                 pipeline_pending = True
-    except RuntimeError:
-        if chat.channel == "voice":
-            reply = (
-                "I can't reach the quote assistant right now. "
-                "Please try again in a moment."
-            )
-        else:
-            reason = get_llm_unavailable_reason() or "the configured language model is unavailable"
-            reply = (
-                "I can’t run the conversational quote agent right now. "
-                f"Reason: {reason} Restart the app after restoring the Azure model connection."
-            )
+    except LLMError as exc:
+        # Forget the unanswered turn so a retry does not leave the message in twice.
+        chat.messages.pop()
+        logger.warning("conversation turn failed: %s", exc)
+        return _chat_payload(chat, UNAVAILABLE_REPLY)
 
     chat.messages.append({"role": "assistant", "content": reply})
     return _chat_payload(chat, reply, pipeline_pending=pipeline_pending)
+
+
+_PRICE = re.compile(
+    r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*(?:/|a\s|per\s|each\s|every\s)\s*(?:mo\b|month|yr\b|year)",
+    re.IGNORECASE,
+)
+
+
+def _states_unpriced_amount(chat: ChatSession, reply: str) -> bool:
+    """True when chat copy quotes a premium that no finished quote or customer message contains."""
+
+    stated = {float(m.replace(",", "")) for m in _PRICE.findall(reply)}
+    quotes = [r.get("quote") or {} for r in [*chat.quote_history, chat.pipeline_result or {}]]
+    known = {float(q[key]) for q in quotes for key in ("monthly", "annual") if key in q}
+    said = " ".join(m["content"] for m in chat.messages if m["role"] == "user")
+    known |= {float(m.replace(",", "").rstrip(".")) for m in re.findall(r"\d[\d,]*(?:\.\d+)?", said)}
+    return bool(stated - known)
 
 
 def run_pending_quote(chat: ChatSession) -> dict[str, Any]:
@@ -516,16 +471,25 @@ def run_pending_quote(chat: ChatSession) -> dict[str, Any]:
         return _chat_payload(chat, reply)
 
     previous_result = chat.pipeline_result
-    updated_result = run_pipeline_for_chat(chat)
+    try:
+        updated_result = run_pipeline_for_chat(chat)
+    except LLMError as exc:
+        logger.warning("quote failed: %s", exc)
+        reply = "I couldn't price that just now. Your details are saved, so please ask me again in a moment."
+        chat.messages.append({"role": "assistant", "content": reply})
+        return _chat_payload(chat, reply)
     if previous_result is not None:
         chat.quote_history.append(previous_result)
     chat.pipeline_result = updated_result
-    updated_result["conversation_context"] = chat.context()
     # Keep chat history short; the right-hand panel owns the full customer summary.
     if chat.channel == "voice":
         reply = spoken_quote_reply(updated_result)
-    else:
+    elif updated_result.get("quote"):
         reply = "Your quote is ready. The summary is on the right."
+    elif (updated_result.get("handoff") or {}).get("on_hold"):
+        reply = HOLD_MESSAGE
+    else:
+        reply = NO_PRICE_REPLY
     chat.messages.append({"role": "assistant", "content": reply})
     handoff = updated_result.get("handoff") or {}
     transfer = human_transfer_payload() if handoff.get("on_hold") and handoff.get("transfer_phone") else None
@@ -533,7 +497,7 @@ def run_pending_quote(chat: ChatSession) -> dict[str, Any]:
         chat,
         reply,
         step="on_hold" if transfer else chat.step,
-        quote_ready=transfer is None,
+        quote_ready=transfer is None and bool(updated_result.get("quote")),
         transfer=transfer,
         result=chat.pipeline_result,
         quote_revision=len(chat.quote_history) + 1,

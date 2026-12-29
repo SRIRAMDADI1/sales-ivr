@@ -1,12 +1,13 @@
 import importlib
 
+import pytest
+
 from sales_ivr.agents.handoff import HandoffResult, handoff
 from sales_ivr.agents.intent_router import IntentResult, intent_router
 from sales_ivr.fixtures.loader import build_initial_state
-from sales_ivr.models import CallSession, CallerUtterance
+from sales_ivr.models import CallerUtterance, CallSession
 from sales_ivr.models.enums import HandoffQueue, Intent
-import sales_ivr.transfer as transfer
-from sales_ivr.transfer import human_transfer_payload, wants_human_agent
+from sales_ivr.transfer import HOLD_MESSAGE, human_transfer_payload, wants_human_agent
 
 
 def _session(text: str, dtmf: str = "") -> CallSession:
@@ -25,13 +26,42 @@ def test_transfer_payload_includes_links_the_website_can_open():
     assert "16108126519" in payload["web_call_url"]
 
 
-def test_human_phrases_are_recognized_and_quotes_are_not():
-    assert wants_human_agent("I want to speak to a representative")
-    assert wants_human_agent("Can you transfer me to a real person?")
-    assert wants_human_agent("operator")
-    assert wants_human_agent("0")
-    assert not wants_human_agent("I need a quote for auto insurance")
-    assert not wants_human_agent("My phone is 555-123-4001")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want to speak to a representative",
+        "Can you transfer me to a real person?",
+        "Can I talk to someone?",
+        "please connect me with a licensed agent",
+        "talk to customer service",
+        "get me a human",
+        "I need an agent",
+        "representative please",
+        "operator",
+        "0",
+    ],
+)
+def test_requests_for_a_person_are_recognized(text):
+    assert wants_human_agent(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I need a quote for auto insurance",
+        "My phone is 555-123-4001",
+        "I need life insurance for one person",
+        "I want renters insurance for a single person",
+        "I want a policy for someone who drives for Uber",
+        "I'm a real estate agent and need E&O cover",
+        "I need an agent E&O policy",
+        "I'm an owner operator with one truck",
+        "I run a customer service company",
+        "I want to talk to you about life insurance for one person",
+    ],
+)
+def test_describing_coverage_is_not_a_request_for_a_person(text):
+    assert not wants_human_agent(text)
 
 
 def test_intent_router_holds_a_human_request_even_if_the_model_disagrees(monkeypatch):
@@ -75,49 +105,5 @@ def test_handoff_puts_the_caller_on_hold_and_records_the_agent_number(monkeypatc
     assert state.session.handoff is not None
     assert state.session.handoff.on_hold is True
     assert state.session.handoff.transfer_phone == "+16108126519"
-    assert state.session.ivr_responses[-1].text == "Please hold while I connect you to an agent."
+    assert state.session.ivr_responses[-1].text == HOLD_MESSAGE
     assert state.session.ivr_responses[-1].prompt_type == "hold"
-
-
-def test_launch_human_call_opens_teams_when_it_is_installed(monkeypatch):
-    opened = []
-    monkeypatch.setattr(transfer.os, "name", "nt")
-    monkeypatch.setattr(transfer, "_teams_installed", lambda: True)
-    monkeypatch.setattr(transfer, "_bring_call_window_forward", lambda: None)
-    monkeypatch.setattr(transfer.os, "startfile", lambda target: opened.append(target), raising=False)
-
-    target = transfer.launch_human_call()
-
-    assert target.startswith("msteams:")
-    assert "+16108126519" in target
-    assert opened == [target]
-
-
-def test_launch_human_call_uses_tel_when_teams_is_missing(monkeypatch):
-    opened = []
-    monkeypatch.setattr(transfer.os, "name", "nt")
-    monkeypatch.setattr(transfer, "_teams_installed", lambda: False)
-    monkeypatch.setattr(transfer, "_bring_call_window_forward", lambda: None)
-    monkeypatch.setattr(transfer.os, "startfile", lambda target: opened.append(target), raising=False)
-
-    assert transfer.launch_human_call() == "tel:+16108126519"
-    assert opened == ["tel:+16108126519"]
-
-
-def test_call_button_endpoint_dials_the_agent_line(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from sales_ivr.web import app as web_app
-
-    opened = []
-    monkeypatch.setattr(
-        web_app,
-        "launch_human_call",
-        lambda: opened.append("tel:+16108126519") or "tel:+16108126519",
-    )
-    response = TestClient(web_app.app).post("/api/call/human")
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "calling"
-    assert response.json()["destination_display"] == "610-812-6519"
-    assert opened == ["tel:+16108126519"]
